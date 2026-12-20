@@ -1,6 +1,7 @@
 package dummy
 
 import (
+	"context"
 	"math"
 	"time"
 )
@@ -8,6 +9,7 @@ import (
 type Function func(index int) float32
 
 type Dummy struct {
+	ctx      context.Context
 	index    int
 	delay    time.Duration
 	function Function
@@ -48,11 +50,20 @@ func SawtoothFunction(index int) float32 {
 
 func New(delay time.Duration, function Function) *Dummy {
 	return &Dummy{
+		ctx:      context.Background(),
 		index:    0,
 		delay:    delay,
 		function: function,
 	}
 }
+
+func (p *Dummy) Open(ctx context.Context) error {
+	p.ctx = ctx
+	p.ResetIndex()
+	return nil
+}
+
+func (p *Dummy) Close() error { return nil }
 
 func (p *Dummy) ResetIndex() {
 	p.index = 0
@@ -63,7 +74,13 @@ func (p *Dummy) SetFunction(function Function) {
 }
 
 func (p *Dummy) ReadSource() (float32, error) {
-	time.Sleep(p.delay)
+	timer := time.NewTimer(p.delay)
+	defer timer.Stop()
+	select {
+	case <-p.ctx.Done():
+		return 0, p.ctx.Err()
+	case <-timer.C:
+	}
 	defer func() {
 		p.index++
 	}()

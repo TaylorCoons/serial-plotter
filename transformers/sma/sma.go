@@ -1,23 +1,34 @@
 package sma
 
 type Sma struct {
-	k int
+	samples []float32
+	next    int
 }
 
 func New(k int) *Sma {
-	return &Sma{
-		k: k,
-	}
+	return &Sma{samples: make([]float32, 0, max(1, k))}
 }
 
-func (s *Sma) Compute(data []float32, datum float32) float32 {
-	if len(data) < 1 {
+func (s *Sma) Compute(datum float32) float32 {
+	if cap(s.samples) <= 1 {
 		return datum
 	}
-	k := s.k
-	if len(data) < s.k {
-		k = len(data) + 1
+	if len(s.samples) < cap(s.samples) {
+		s.samples = append(s.samples, datum)
+	} else {
+		s.samples[s.next] = datum
+		s.next = (s.next + 1) % len(s.samples)
 	}
-	smaPrev := data[len(data)-1]
-	return smaPrev + 1.0/float32(k)*(datum-data[len(data)-k+1])
+
+	// Sum only the small active window so old readings cannot affect later averages.
+	var sum float64
+	for _, sample := range s.samples {
+		sum += float64(sample)
+	}
+	return float32(sum / float64(len(s.samples)))
+}
+
+func (s *Sma) Reset() {
+	s.samples = s.samples[:0]
+	s.next = 0
 }

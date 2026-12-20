@@ -1,10 +1,9 @@
 package gui
 
 import (
-	"encoding/csv"
+	"context"
 	"fmt"
 	"image/color"
-	"io"
 	"slices"
 	"strconv"
 	"sync"
@@ -30,11 +29,13 @@ import (
 
 type appState struct {
 	dataSourceType string
-	serialSource   *serial.SerialPort
+	serialPortName string
+	serialBaud     int
+	refreshPorts   *widget.Button
 	dummySource    *dummy.Dummy
 	transform      transformers.Transformer
-	window         fyne.Window
-	data           []float32
+	latestSamples  int
+	data           graph.Series
 	app            fyne.App
 	dataMutex      sync.RWMutex
 }
@@ -61,42 +62,68 @@ func (a *appState) DataSourcesPanel(serialSourceContainer *fyne.Container, dummy
 }
 
 func (a *appState) SerialSourceOptions() (*fyne.Container, error) {
-	ports, err := serial.GetPorts()
-	if err != nil {
-		fmt.Println("failed to get ports", err)
-	}
-	defaultPort := a.app.Preferences().StringWithFallback(preference.PortName.String(), "")
-	if !slices.Contains(ports, defaultPort) {
-		defaultPort = ""
-	}
+	return a.serialSourceOptions(serial.GetPorts)
+}
+
+func (a *appState) serialSourceOptions(listPorts func() ([]string, error)) (*fyne.Container, error) {
+	prefs := a.app.Preferences()
+	portKey := preference.PortName.String()
 	baudOptions := serial.BaudOptions()
-	defaultBaud := a.app.Preferences().StringWithFallback(preference.Baud.String(), "9600")
+	defaultBaud := prefs.StringWithFallback(preference.Baud.String(), "9600")
 	defaultBaudValue, err := strconv.Atoi(defaultBaud)
 	if err != nil {
 		fmt.Println("failed to parse baud option", err)
 		return nil, err
 	}
-	a.serialSource = serial.New(defaultPort, defaultBaudValue)
-	portSelect := widget.NewSelect(ports, func(value string) {
-		a.serialSource.SetPortName(value)
-		a.app.Preferences().SetString(preference.PortName.String(), value)
+	a.serialBaud = defaultBaudValue
+	portSelect := widget.NewSelect(nil, func(value string) {
+		a.serialPortName = value
+		if value != "" && value != prefs.String(portKey) {
+			prefs.SetString(portKey, value)
+		}
 	})
-	if defaultPort != "" {
-		portSelect.SetSelected(defaultPort)
-	} else {
-		portSelect.PlaceHolder = "Serial Port"
+	portSelect.PlaceHolder = "Serial Port"
+	portSelect.Disable()
+	portError := widget.NewLabel("")
+	portError.Wrapping = fyne.TextWrapWord
+	portError.Hide()
+	refreshPorts := func() {
+		ports, err := listPorts()
+		if err != nil {
+			portError.SetText(fmt.Sprintf("Could not list serial ports: %v", err))
+			portError.Show()
+			return
+		}
+		portError.Hide()
+		if len(ports) == 0 {
+			portSelect.PlaceHolder = "No serial ports"
+			portSelect.Disable()
+		} else {
+			portSelect.PlaceHolder = "Serial Port"
+			portSelect.Enable()
+		}
+		portSelect.SetOptions(ports)
+		savedPort := prefs.String(portKey)
+		if savedPort != "" && slices.Contains(ports, savedPort) {
+			portSelect.SetSelected(savedPort)
+		} else {
+			// Clear the picker without forgetting the user's saved port.
+			portSelect.ClearSelected()
+		}
 	}
+	a.refreshPorts = widget.NewButton("Refresh Ports", refreshPorts)
+	refreshPorts()
 	baudSelect := widget.NewSelect(baudOptions, func(value string) {
 		baudValue, err := strconv.Atoi(value)
 		if err != nil {
 			fmt.Println("failed to parse baud option", err)
 			return
 		}
-		a.serialSource.SetBaud(baudValue)
-		a.app.Preferences().SetString(preference.Baud.String(), value)
+		a.serialBaud = baudValue
+		prefs.SetString(preference.Baud.String(), value)
 	})
 	baudSelect.SetSelected(defaultBaud)
-	serialOptions := container.NewVBox(portSelect, baudSelect)
+	serialOptions := container.NewVBox(portSelect, a.refreshPorts, portError, baudSelect)
 	return serialOptions, nil
 }
 
@@ -134,133 +161,118 @@ func (a *appState) TransformOptions() *fyne.Container {
 		transformKeys = append(transformKeys, k)
 	}
 	selected := a.app.Preferences().StringWithFallback(preference.Transform.String(), "None")
+	if _, ok := transformMap[selected]; !ok {
+		selected = "None"
+	}
 	transformSelect := widget.NewSelect(transformKeys, func(value string) {
-		a.transform = transformMap[value]
+		transform, ok := transformMap[value]
+		if !ok {
+			return
+		}
+		a.dataMutex.Lock()
+		transform.Reset()
+		a.transform = transform
+		a.dataMutex.Unlock()
 		a.app.Preferences().SetString(preference.Transform.String(), value)
 	})
 	transformSelect.SetSelected(selected)
 	return container.NewVBox(transformSelect)
 }
 
-func ErrorModal(message string, window fyne.Window) {
-	text := canvas.NewText(message, color.Black)
-	var popUp *widget.PopUp
-	closeButton := widget.NewButton("Close", func() {
-		popUp.Hide()
-	})
-	container := container.NewVBox(text, closeButton)
-	popUp = widget.NewModalPopUp(container, window.Canvas())
-	fyne.Do(func() {
-		popUp.Show()
-	})
-}
-
-func (a *appState) InitializeSource() (datasources.DataSourcer, error) {
+func (a *appState) selectedSource() datasources.DataSourcer {
 	switch a.dataSourceType {
 	case "Dummy":
-		a.dummySource.ResetIndex()
-		return a.dummySource, nil
+		return a.dummySource
 	case "Serial":
-		err := a.serialSource.OpenPort()
-		if err != nil {
-			fmt.Println("error opening port ", err)
-			ErrorModal(fmt.Sprintf("Error opening port %s", err), a.window)
-			return nil, err
-		}
-		return a.serialSource, nil
-	}
-	return nil, fmt.Errorf("unknown data source selected")
-}
-
-func (a *appState) CloseDataSource() error {
-	switch a.dataSourceType {
-	case "Serial":
-		err := a.serialSource.Close()
-		if err != nil {
-			ErrorModal(fmt.Sprintf("Error closing port %s", err), a.window)
-			return err
-		}
+		return serial.New(a.serialPortName, a.serialBaud)
 	}
 	return nil
 }
 
-func (a *appState) ControlsPanel(dataChannel chan float32, clearChannel chan int, window fyne.Window) *fyne.Container {
-	stop := make(chan int)
+func (a *appState) ControlsPanel(samples chan<- float32, clearPlot, resetFilter chan<- struct{}, window fyne.Window) *fyne.Container {
+	var cancelCapture context.CancelFunc
 	var startButtonContainer *fyne.Container
 	var stopButtonContainer *fyne.Container
 	stopButton := widget.NewButton("Stop", func() {
-		stop <- 0
+		if cancelCapture != nil {
+			cancelCapture()
+		}
 	})
 	startButton := widget.NewButton("Start", func() {
+		if cancelCapture != nil {
+			return
+		}
+		var refreshPorts *widget.Button
+		if a.dataSourceType == "Serial" {
+			if a.serialPortName == "" {
+				dialog.ShowInformation("Serial Port", "Select a serial port before starting. Use Refresh Ports to look for connected devices.", window)
+				return
+			}
+			refreshPorts = a.refreshPorts
+		}
+		source := a.selectedSource()
+		if source == nil {
+			dialog.ShowError(fmt.Errorf("unknown data source selected"), window)
+			return
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancelCapture = cancel
+		if refreshPorts != nil {
+			refreshPorts.Disable()
+		}
 		startButtonContainer.Hide()
 		stopButtonContainer.Show()
 		go func() {
-			defer fyne.Do(func() {
+			defer cancel()
+			var err error
+			// Order the reset after the previous capture and before publishing new samples.
+			select {
+			case <-ctx.Done():
+			case resetFilter <- struct{}{}:
+				err = capture(ctx, source, samples)
+			}
+			fyne.Do(func() {
+				cancelCapture = nil
+				if refreshPorts != nil {
+					refreshPorts.Enable()
+				}
 				startButtonContainer.Show()
 				stopButtonContainer.Hide()
-			})
-			dataSource, err := a.InitializeSource()
-			if err != nil {
-				fmt.Println("Failed to initialize data source", err)
-				return
-			}
-			for {
-				datum, err := dataSource.ReadSource()
 				if err != nil {
-					if perr, ok := err.(*serial.ParseError); ok {
-						fmt.Println("failed to parse source, skipping", perr)
-						continue
-					}
-					ErrorModal(fmt.Sprintf("Failed to read data source %s", err), a.window)
-					return
+					dialog.ShowError(err, window)
 				}
-				select {
-				case <-stop:
-					err := a.CloseDataSource()
-					if err != nil {
-						fmt.Println("failed to close data source", err)
-					}
-					return
-				default:
-					dataChannel <- datum
-				}
-			}
+			})
 		}()
 	})
 	clearButton := widget.NewButton("Clear", func() {
-		clearChannel <- 0
+		clearPlot <- struct{}{}
 	})
 	saveButton := widget.NewButton("Save", func() {
-		// Take a snapshot at the moment Save is requested
+		// The captured prefix stays valid as new samples arrive or Clear starts a new series.
 		a.dataMutex.RLock()
-		snapshot := append([]float32(nil), a.data...)
+		snapshot := a.data.Samples()
 		a.dataMutex.RUnlock()
 
 		if len(snapshot) == 0 {
-			ErrorModal("No data to save.", a.window)
+			dialog.ShowInformation("Save CSV", "No data to save.", window)
 			return
 		}
 
-		file := dialog.NewFileSave(func(uwc fyne.URIWriteCloser, err error) {
-			if err != nil {
-				ErrorModal(fmt.Sprintf("Save failed: %v", err), a.window)
-				return
+		file := dialog.NewFileSave(func(writer fyne.URIWriteCloser, openErr error) {
+			if writer == nil && openErr == nil {
+				return // The user canceled.
 			}
-			if uwc == nil {
-				return // user cancelled
-			}
-			// Write in a separate goroutine to avoid blocking UI
-			go func(wc fyne.URIWriteCloser, data []float32) {
-				defer wc.Close()
-				if werr := exportDataToCSV(data, wc); werr != nil {
-					ErrorModal(fmt.Sprintf("Save failed: %v", werr), a.window)
-					return
-				}
+			go func() {
+				err := saveCSVFile(snapshot, writer, openErr)
 				fyne.Do(func() {
-					ErrorModal(fmt.Sprintf("Saved %d samples.", len(data)), a.window)
+					if err != nil {
+						dialog.ShowError(fmt.Errorf("save failed: %w", err), window)
+						return
+					}
+					dialog.ShowInformation("CSV saved", fmt.Sprintf("Saved %d samples.", len(snapshot)), window)
 				})
-			}(uwc, snapshot)
-		}, a.window)
+			}()
+		}, window)
 		file.SetFilter(storage.NewExtensionFileFilter([]string{".csv"}))
 		file.SetFileName(time.Now().Format("serial_data_20060102_150405.csv"))
 		file.Show()
@@ -274,14 +286,43 @@ func (a *appState) ControlsPanel(dataChannel chan float32, clearChannel chan int
 	return container.NewVBox(startButtonContainer, stopButtonContainer, clearButton, saveButton)
 }
 
+func (a *appState) setupGraph(plot *fyne.Container) func() {
+	var graphView graph.GraphStruct
+	redraw := func() {
+		a.dataMutex.RLock()
+		view := a.data.LatestOverview(int(plot.Size().Width), a.latestSamples)
+		a.dataMutex.RUnlock()
+		graphView.UpdateOverview(plot, view)
+		plot.Refresh()
+	}
+	redraw()
+	a.app.Settings().AddListener(func(fyne.Settings) { redraw() })
+	return redraw
+}
+
+type graphLayout struct {
+	redraw func()
+}
+
+func (l graphLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	for _, plot := range objects {
+		if plot.Size() != size {
+			plot.Resize(size)
+			l.redraw()
+		}
+	}
+}
+
+func (graphLayout) MinSize([]fyne.CanvasObject) fyne.Size { return fyne.Size{} }
+
 func Main() {
 	dataChannel := make(chan float32)
-	clearChannel := make(chan int)
+	clearPlot := make(chan struct{})
+	resetFilter := make(chan struct{})
 
 	app := app.New()
 	appState := &appState{app: app}
 	window := app.NewWindow("Serial Plotter")
-	appState.window = window
 
 	window.Resize(fyne.NewSize(800, 800))
 
@@ -290,54 +331,30 @@ func Main() {
 		fmt.Println("failed to create serial source options")
 	}
 	dummyOptions := appState.DummySourceOptions()
-	controlsPanel := appState.ControlsPanel(dataChannel, clearChannel, window)
+	controlsPanel := appState.ControlsPanel(dataChannel, clearPlot, resetFilter, window)
 	dataSourcesPanel := appState.DataSourcesPanel(serialOptions, dummyOptions)
 	transformOptions := appState.TransformOptions()
 	options := container.NewGridWithColumns(4, dataSourcesPanel, serialOptions, dummyOptions, transformOptions, controlsPanel)
 	graphContainer := container.NewWithoutLayout()
-	content := container.NewBorder(options, nil, nil, nil, graphContainer)
+	redrawGraph := appState.setupGraph(graphContainer)
+	graphPane := container.New(graphLayout{redraw: redrawGraph}, graphContainer)
+	plotOptions := appState.plotViewOptions(redrawGraph)
+	window.SetContent(container.NewBorder(container.NewVBox(options, plotOptions), nil, nil, nil, graphPane))
 
-	window.SetContent(content)
-	appState.data = []float32{}
-	graphStruct := graph.GraphStruct{}
-	graphStruct.Show(graphContainer)
-	go func() {
-		for {
-			select {
-			case value := <-dataChannel:
-				appState.dataMutex.Lock()
-				computed := appState.transform.Compute(appState.data, value)
-				appState.data = append(appState.data, computed)
-				appState.dataMutex.Unlock()
-			case <-clearChannel:
-				appState.dataMutex.Lock()
-				appState.data = []float32{}
-				appState.dataMutex.Unlock()
-			}
-			// Render using a snapshot to avoid races
-			appState.dataMutex.RLock()
-			snapshot := append([]float32(nil), appState.data...)
-			appState.dataMutex.RUnlock()
-			graphStruct.Update(graphContainer, snapshot)
+	redrawPending := make(chan struct{}, 1)
+	requestRedraw := func() {
+		// Keep at most one redraw pending if the UI takes longer than a frame.
+		select {
+		case redrawPending <- struct{}{}:
 			fyne.Do(func() {
-				graphContainer.Refresh()
+				<-redrawPending
+				redrawGraph()
 			})
+		default:
 		}
-	}()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go appState.collectSamples(ctx, dataChannel, clearPlot, resetFilter, requestRedraw)
 	window.ShowAndRun()
-}
-
-// exportDataToCSV writes the provided data to the writer in CSV format with header: index,value
-func exportDataToCSV(data []float32, writer io.Writer) error {
-	file := csv.NewWriter(writer)
-	if err := file.Write([]string{"index", "value"}); err != nil {
-		return err
-	}
-	for index, value := range data {
-		if err := file.Write([]string{strconv.Itoa(index), strconv.FormatFloat(float64(value), 'f', -1, 32)}); err != nil {
-			return err
-		}
-	}
-	file.Flush()
-	return file.Error()
 }

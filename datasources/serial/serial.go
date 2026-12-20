@@ -1,18 +1,29 @@
 package serial
 
 import (
+	"bufio"
+	"context"
+	"errors"
 	"fmt"
-	"regexp"
+	"io"
+	"math"
 	"strconv"
+	"strings"
+	"time"
 
 	"go.bug.st/serial"
+)
+
+const (
+	maxLineBytes = 4096 // Includes the newline delimiter.
+	readTimeout  = 100 * time.Millisecond
 )
 
 type SerialPort struct {
 	portName string
 	baud     int
 	port     serial.Port
-	buff     []byte
+	reader   *bufio.Reader
 }
 
 func GetPorts() ([]string, error) {
@@ -48,7 +59,7 @@ func BaudOptions() []string {
 	}
 }
 
-func (s *SerialPort) OpenPort() error {
+func (s *SerialPort) Open(ctx context.Context) error {
 	mode := &serial.Mode{
 		BaudRate: s.baud,
 		Parity:   serial.NoParity,
@@ -57,82 +68,71 @@ func (s *SerialPort) OpenPort() error {
 	}
 	port, err := serial.Open(s.portName, mode)
 	if err != nil {
-		fmt.Println("error opening port: ", err)
 		return err
 	}
+	if err := port.SetReadTimeout(readTimeout); err != nil {
+		return errors.Join(fmt.Errorf("set serial read timeout: %w", err), port.Close())
+	}
 	s.port = port
+	s.reader = bufio.NewReaderSize(captureReader{ctx: ctx, port: port}, maxLineBytes)
 	return nil
 }
 
-func (s *SerialPort) SetPortName(portName string) {
-	s.portName = portName
+type captureReader struct {
+	ctx  context.Context
+	port io.Reader
 }
 
-func (s *SerialPort) SetBaud(baud int) {
-	s.baud = baud
-}
-
-func (s *SerialPort) readPort(data []byte) (int, error) {
-	n, err := s.port.Read(data)
-	if err != nil {
-		return 0, err
+func (r captureReader) Read(p []byte) (int, error) {
+	for {
+		if err := r.ctx.Err(); err != nil {
+			return 0, err
+		}
+		n, err := r.port.Read(p)
+		if n > 0 || err != nil {
+			return n, err
+		}
+		// A serial read timeout returns (0, nil). Keep the partial line buffered.
 	}
-	return n, nil
 }
 
 func parseData(raw string) (float32, error) {
-	expression := regexp.MustCompile(`\s*(?P<name>[^:]+):\s*(?P<value>[\d\.]+)`)
-	match := expression.FindStringSubmatch(raw)
-	if match == nil {
-		return 0, &ParseError{
-			msg: fmt.Sprintf("no match found for (%s)", raw),
-		}
+	field, _, _ := strings.Cut(strings.TrimSpace(raw), ",")
+	name, value, ok := strings.Cut(field, ":")
+	if !ok || strings.TrimSpace(name) == "" {
+		return 0, &ParseError{msg: fmt.Sprintf("expected a labeled value in %q", field)}
 	}
-	result := make(map[string]string)
-	for i, name := range expression.SubexpNames() {
-		if i != 0 && name != "" {
-			result[name] = match[i]
-		}
-	}
-	datum, err := strconv.ParseFloat(result["value"], 32)
-	if err != nil {
-		return 0, &ParseError{
-			msg: fmt.Sprintf("could not convert match (%s) to float", raw),
-		}
+	datum, err := strconv.ParseFloat(strings.TrimSpace(value), 32)
+	if err != nil || math.IsNaN(datum) || math.IsInf(datum, 0) {
+		return 0, &ParseError{msg: fmt.Sprintf("expected a finite number in %q", field)}
 	}
 	return float32(datum), nil
-
 }
 
 func New(portName string, baud int) *SerialPort {
-	s := &SerialPort{
+	return &SerialPort{
 		portName: portName,
 		baud:     baud,
-		buff:     make([]byte, 255),
 	}
-	return s
 }
 
 func (s *SerialPort) ReadSource() (float32, error) {
-	// TODO: Figure out how to stop whatever is going on here
-	bytesRead, err := s.readPort(s.buff)
+	line, err := s.reader.ReadSlice('\n')
+	if err == bufio.ErrBufferFull {
+		// Discard the rest of the oversized line so its tail isn't parsed as a sample.
+		for err == bufio.ErrBufferFull {
+			_, err = s.reader.ReadSlice('\n')
+		}
+		if err == nil {
+			return 0, &ParseError{msg: fmt.Sprintf("serial line exceeds %d bytes", maxLineBytes)}
+		}
+	}
 	if err != nil {
-		fmt.Println("failed to read port", err)
 		return 0, err
 	}
-	// fmt.Println("Buff: ", string(buff[:bytesRead]))
-	datum, err := parseData(string(s.buff[:bytesRead]))
-	if err != nil {
-		fmt.Println("failed to parse data", err)
-		return 0, err
-	}
-	return datum, err
+	return parseData(string(line))
 }
 
 func (s *SerialPort) Close() error {
-	err := s.port.Close()
-	if err != nil {
-		fmt.Println("failed to close serial port", err)
-	}
-	return err
+	return s.port.Close()
 }
