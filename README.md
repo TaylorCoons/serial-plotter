@@ -29,6 +29,8 @@ Send one sample per line, such as `Temperature:-2.5`. Both LF and CRLF line endi
 
 Leave **Signal name** blank to plot the first field of each line. Starting another capture keeps earlier data in the plot. Use **Clear** to start a separate trace when changing signals. Invalid samples and lines longer than 4096 bytes, including the line ending, are skipped.
 
+During a serial capture, the status shows whether bytes are arriving and how the latest complete line was handled. A line with other valid signals but no selected name counts as missing. An invalid selected value counts as malformed if the line has no valid value for that name. The status reports silence after two seconds without bytes, and the totals restart on each **Start**.
+
 ## Development
 
 ### Building and Running

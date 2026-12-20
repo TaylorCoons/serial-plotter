@@ -26,6 +26,7 @@ type SerialPort struct {
 	reader   *bufio.Reader
 	signal   string
 	onSignal func(string)
+	status   *CaptureStatus
 }
 
 func GetPorts() ([]string, error) {
@@ -76,13 +77,14 @@ func (s *SerialPort) Open(ctx context.Context) error {
 		return errors.Join(fmt.Errorf("set serial read timeout: %w", err), port.Close())
 	}
 	s.port = port
-	s.reader = bufio.NewReaderSize(captureReader{ctx: ctx, port: port}, maxLineBytes)
+	s.reader = bufio.NewReaderSize(captureReader{ctx: ctx, port: port, status: s.status}, maxLineBytes)
 	return nil
 }
 
 type captureReader struct {
-	ctx  context.Context
-	port io.Reader
+	ctx    context.Context
+	port   io.Reader
+	status *CaptureStatus
 }
 
 func (r captureReader) Read(p []byte) (int, error) {
@@ -91,6 +93,9 @@ func (r captureReader) Read(p []byte) (int, error) {
 			return 0, err
 		}
 		n, err := r.port.Read(p)
+		if n > 0 {
+			r.status.recordInput()
+		}
 		if n > 0 || err != nil {
 			return n, err
 		}
@@ -106,20 +111,27 @@ func parseField(field string) (string, float32, error) {
 	}
 	datum, err := strconv.ParseFloat(strings.TrimSpace(value), 32)
 	if err != nil || math.IsNaN(datum) || math.IsInf(datum, 0) {
-		return "", 0, &ParseError{msg: fmt.Sprintf("expected a finite number in %q", field)}
+		return name, 0, &ParseError{msg: fmt.Sprintf("expected a finite number in %q", field)}
 	}
 	return name, float32(datum), nil
 }
 
-func (s *SerialPort) frameValue(line string) (float32, bool, error) {
+func (s *SerialPort) frameValue(line string) (float32, FrameResult, error) {
 	var sample float32
 	var found bool
+	var hasValidField bool
+	var invalidSelection bool
 	var firstError error
 	for first := true; ; first = false {
 		field, rest, more := strings.Cut(line, ",")
 		name, value, err := parseField(field)
-		if err == nil && s.onSignal != nil {
-			s.onSignal(name)
+		if err == nil {
+			hasValidField = true
+			if s.onSignal != nil {
+				s.onSignal(name)
+			}
+		} else if name != "" && name == s.signal {
+			invalidSelection = true
 		}
 		if s.signal == "" && first {
 			sample, found, firstError = value, err == nil, err
@@ -127,10 +139,17 @@ func (s *SerialPort) frameValue(line string) (float32, bool, error) {
 			sample, found = value, true
 		}
 		if !more || (s.onSignal == nil && (found || firstError != nil)) {
-			return sample, found, firstError
+			break
 		}
 		line = rest
 	}
+	if found {
+		return sample, SampleReceived, nil
+	}
+	if s.signal != "" && hasValidField && !invalidSelection {
+		return 0, MissingSignal, nil
+	}
+	return 0, MalformedFrame, firstError
 }
 
 func New(portName string, baud int) *SerialPort {
@@ -165,10 +184,15 @@ func (s *SerialPort) ReadSource() (float32, error) {
 	for {
 		line, err := s.readLine()
 		if err != nil {
+			var parseErr *ParseError
+			if errors.As(err, &parseErr) {
+				s.status.recordFrame(MalformedFrame)
+			}
 			return 0, err
 		}
-		value, found, err := s.frameValue(string(line))
-		if found || err != nil {
+		value, result, err := s.frameValue(string(line))
+		s.status.recordFrame(result)
+		if result == SampleReceived || err != nil {
 			return value, err
 		}
 	}

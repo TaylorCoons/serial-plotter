@@ -91,6 +91,7 @@ func TestReadSourceRecoversAfterInvalidLines(t *testing.T) {
 	input := "booting\nTemperature:1.2.3\nTemperature:NaN\n" +
 		strings.Repeat("x", maxLineBytes) + "Temperature:99\nTemperature:7\n"
 	port := SerialPort{reader: bufio.NewReaderSize(strings.NewReader(input), maxLineBytes)}
+	status := port.TrackStatus()
 	for i := 0; i < 4; i++ {
 		var parseErr *ParseError
 		if _, err := port.ReadSource(); !errors.As(err, &parseErr) {
@@ -99,6 +100,9 @@ func TestReadSourceRecoversAfterInvalidLines(t *testing.T) {
 	}
 	if got, err := port.ReadSource(); err != nil || got != 7 {
 		t.Fatalf("next valid line: got (%v, %v), want (7, nil)", got, err)
+	}
+	if got := status.Snapshot(); got.Samples != 1 || got.Malformed != 4 || got.Missing != 0 {
+		t.Errorf("status = %+v, want one sample and four malformed lines", got)
 	}
 }
 
@@ -112,6 +116,49 @@ func TestReadSourceDropsUnterminatedLine(t *testing.T) {
 type serialReadFunc func([]byte) (int, error)
 
 func (f serialReadFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestCaptureStatusTracksSerialInputAndFrameResults(t *testing.T) {
+	source := New("", 9600)
+	source.SelectSignal("Ramp", nil)
+	status := source.TrackStatus()
+	steps := []struct {
+		input     string
+		previous  FrameResult
+		malformed uint64
+		missing   uint64
+	}{
+		{input: ""}, // A serial timeout before any data.
+		{input: "booting\n"},
+		{input: "Noise:3\n", previous: MalformedFrame, malformed: 1},
+		{input: "Ramp:NaN,Noise:2\n", previous: MissingSignal, malformed: 1, missing: 1},
+		{input: "Noise:1,Ramp:", previous: MalformedFrame, malformed: 2, missing: 1},
+		{input: "", previous: MalformedFrame, malformed: 2, missing: 1}, // Timeout mid-frame.
+		{input: "4.5\n", previous: MalformedFrame, malformed: 2, missing: 1},
+	}
+	next := 0
+	port := serialReadFunc(func(p []byte) (int, error) {
+		if next == len(steps) {
+			return 0, io.EOF
+		}
+		step := steps[next]
+		got := status.Snapshot()
+		if got.Result != step.previous || got.Malformed != step.malformed || got.Missing != step.missing || got.Samples != 0 {
+			t.Errorf("before read %d: status = %+v, want result %v and %d malformed, %d missing", next, got, step.previous, step.malformed, step.missing)
+		}
+		if got.LastInput.IsZero() != (next < 2) || got.LastFrame.IsZero() != (step.previous == 0) {
+			t.Errorf("before read %d: unexpected input or frame timestamp in %+v", next, got)
+		}
+		next++
+		return copy(p, step.input), nil
+	})
+	source.reader = bufio.NewReaderSize(captureReader{ctx: context.Background(), port: port, status: status}, maxLineBytes)
+	if got, err := source.ReadSource(); err != nil || got != 4.5 {
+		t.Fatalf("got (%v, %v), want (4.5, nil)", got, err)
+	}
+	if got := status.Snapshot(); got.Result != SampleReceived || got.Samples != 1 || got.Malformed != 2 || got.Missing != 1 {
+		t.Errorf("final status = %+v, want one sample, two malformed lines, and one missing signal", got)
+	}
+}
 
 func TestReadSourceKeepsPartialLineAcrossTimeouts(t *testing.T) {
 	reads := 0
@@ -151,7 +198,9 @@ func TestReadSourceCancelsStalledLine(t *testing.T) {
 		}
 		return 0, nil
 	})
-	source := SerialPort{reader: bufio.NewReaderSize(captureReader{ctx: ctx, port: port}, maxLineBytes)}
+	var source SerialPort
+	status := source.TrackStatus()
+	source.reader = bufio.NewReaderSize(captureReader{ctx: ctx, port: port, status: status}, maxLineBytes)
 	result := make(chan error, 1)
 	go func() {
 		_, err := source.ReadSource()
@@ -159,6 +208,9 @@ func TestReadSourceCancelsStalledLine(t *testing.T) {
 	}()
 	select {
 	case <-reading:
+		if got := status.Snapshot(); got.LastInput.IsZero() || !got.LastFrame.IsZero() {
+			t.Errorf("stalled partial frame status = %+v, want byte activity without a complete frame", got)
+		}
 		cancel()
 	case <-time.After(time.Second):
 		t.Fatal("serial read did not start")

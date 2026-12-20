@@ -33,6 +33,7 @@ type appState struct {
 	refreshPorts   *widget.Button
 	serialSignal   *widget.SelectEntry
 	serialSignals  []string
+	serialStatus   *widget.Label
 	dummySource    *dummy.Dummy
 	transform      transformers.Transformer
 	latestSamples  int
@@ -130,7 +131,9 @@ func (a *appState) serialSourceOptions(listPorts func() ([]string, error)) (*fyn
 		prefs.SetString(preference.Baud.String(), value)
 	})
 	baudSelect.SetSelected(defaultBaud)
-	serialOptions := container.NewVBox(portSelect, a.refreshPorts, portError, baudSelect, a.serialSignal)
+	a.serialStatus = widget.NewLabel("Serial capture idle")
+	a.serialStatus.Wrapping = fyne.TextWrapWord
+	serialOptions := container.NewVBox(portSelect, a.refreshPorts, portError, baudSelect, a.serialSignal, a.serialStatus)
 	return serialOptions, nil
 }
 
@@ -236,10 +239,17 @@ func (a *appState) ControlsPanel(samples chan<- float32, clearPlot, resetFilter 
 		if signalPicker != nil {
 			signalPicker.Disable()
 		}
+		statusLabel := a.serialStatus
+		var status *serial.CaptureStatus
+		if serialSource, ok := source.(*serial.SerialPort); ok && statusLabel != nil {
+			status = serialSource.TrackStatus()
+			snapshot := status.Snapshot()
+			setSerialStatus(statusLabel, serialStatusHeading(snapshot, time.Now()), snapshot)
+			go watchSerialStatus(ctx, status, statusLabel)
+		}
 		startButtonContainer.Hide()
 		stopButtonContainer.Show()
 		go func() {
-			defer cancel()
 			var err error
 			// Order the reset after the previous capture and before publishing new samples.
 			select {
@@ -247,6 +257,7 @@ func (a *appState) ControlsPanel(samples chan<- float32, clearPlot, resetFilter 
 			case resetFilter <- struct{}{}:
 				err = capture(ctx, source, samples)
 			}
+			cancel()
 			fyne.Do(func() {
 				cancelCapture = nil
 				if refreshPorts != nil {
@@ -257,6 +268,13 @@ func (a *appState) ControlsPanel(samples chan<- float32, clearPlot, resetFilter 
 				}
 				startButtonContainer.Show()
 				stopButtonContainer.Hide()
+				if status != nil {
+					heading := "Serial capture stopped"
+					if err != nil {
+						heading = "Serial capture ended with an error"
+					}
+					setSerialStatus(statusLabel, heading, status.Snapshot())
+				}
 				if err != nil {
 					dialog.ShowError(err, window)
 				}
