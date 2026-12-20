@@ -13,11 +13,18 @@ The arduino serial plotter for the newer versions have had a sever regression in
 I use the serial plotter when helping write and debug arduino scripts and with the new arduino IDE I spend a lot of time on repetitive steps. I also would like more than 50 data points displayed at a time. This application is to help overcome this downfalls. 
 
 ## Features
- - No software defined limit on data points plotted (as many as the hardware can handle).
+ - Long captures fit the plot width while preserving peaks and dips. CSV includes every captured sample.
+   - Switch from **Full capture** to **Latest samples** and enter a sample count to zoom into the end of a capture. The axes use that window and keep the original sample indices.
  - Serial port resource is released when the application is not graphing (allowing other applications to upload)
  - Mobile friendly -- this allows you to view the serial data from an arduino with your phone instead of dragging a laptop around!
  - Filtering functions -- apply causal filters to help with data plotted from noisy sensors
+   - Simple Moving Average uses the latest three incoming samples, or fewer during startup. Clear and Start reset the filter window.
 
+## Serial input
+
+Use **Refresh Ports** in the serial settings after plugging in or reconnecting a board. The saved port is selected again when it appears in the list. Stop a serial capture before refreshing.
+
+Send one sample per line, such as `Temperature:-2.5`. Both LF and CRLF line endings work, and values can use scientific notation. If a line contains several comma-separated fields (as in the example Arduino sketch), the plot uses the first field. Invalid samples and lines longer than 4096 bytes, including the line ending, are skipped.
 
 ## Development
 
@@ -65,8 +72,9 @@ This will create a _Serial_Plotter.apk_ that can be installed on an android devi
 
 
 ## Bugs to fix
- - [ ] Fix Y axis display when the data range is zero
+ - [x] Fix Y axis display when the data range is zero
  - [x] Don't let the user press start twice
- - [ ] Figure out how to use the theme to set the graph colors...
+ - [x] Follow the active Fyne theme for graph colors
  - [x] Gracefully handle serial port errors if port can't be opened
+ - [x] Release the serial port on Stop or read failure, even if no complete sample arrives
 

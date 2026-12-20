@@ -22,6 +22,8 @@ func New(mean float32, standardDeviation float32) *Guassian {
 	}
 }
 
-func (g *Guassian) Compute(data []float32, datum float32) float32 {
+func (g *Guassian) Compute(datum float32) float32 {
 	return datum + float32(g.normalDistribution.Rand())
 }
+
+func (g *Guassian) Reset() {}
