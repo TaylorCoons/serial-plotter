@@ -108,12 +108,24 @@ func TestSerialSignalPickerReceivesDiscoveredNames(t *testing.T) {
 	}
 	picker := options.Objects[0].(*widget.Select)
 	state.serialSignal.SetText("Ramp")
+	state.dataSourceType = "Serial"
+	state.secondSignal.SetText(" Ramp ")
+	if _, _, err := state.selectedSource(); err == nil {
+		t.Fatal("accepted the same signal for both traces")
+	}
+	state.secondSignal.SetText(" Noise ")
+	if _, selection, err := state.selectedSource(); err != nil || selection != (captureSelection{primary: "Ramp", secondary: "Noise"}) {
+		t.Fatalf("capture selection = %+v, %v", selection, err)
+	}
 	observe := state.serialSignalObserver()
 	observe("Noise")
 	observe("Ramp")
 	observe("Noise")
 	if !slices.Equal(state.serialSignals, []string{"Noise", "Ramp"}) || state.serialSignal.Text != "Ramp" {
 		t.Fatalf("suggestions = %v, selected name = %q", state.serialSignals, state.serialSignal.Text)
+	}
+	if state.secondSignal.Text != " Noise " {
+		t.Fatalf("second signal selection changed to %q while discovering signals", state.secondSignal.Text)
 	}
 	picker.SetSelected("/dev/ttyUSB1")
 	observe("Late from the first port")

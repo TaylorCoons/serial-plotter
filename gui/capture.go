@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/taylorcoons/serial-plotter/datasources"
@@ -11,7 +12,8 @@ import (
 )
 
 type capturedSample struct {
-	value      float32
+	value      float32 // NaN marks a missing value in comparison mode.
+	second     float32
 	receivedAt time.Time
 }
 
@@ -31,8 +33,23 @@ func capture(ctx context.Context, source datasources.DataSourcer, samples chan<-
 		}
 	}()
 
+	reader, framed := source.(interface{ ReadFrame() (serial.Frame, error) })
 	for ctx.Err() == nil {
-		datum, readErr := source.ReadSource()
+		var sample capturedSample
+		var readErr error
+		if framed {
+			var frame serial.Frame
+			frame, readErr = reader.ReadFrame()
+			sample.value, sample.second = frame.Values[0], frame.Values[1]
+			if !frame.Present[0] {
+				sample.value = float32(math.NaN())
+			}
+			if !frame.Present[1] {
+				sample.second = float32(math.NaN())
+			}
+		} else {
+			sample.value, readErr = source.ReadSource()
+		}
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -44,7 +61,7 @@ func capture(ctx context.Context, source datasources.DataSourcer, samples chan<-
 			}
 			return fmt.Errorf("read data source: %w", readErr)
 		}
-		sample := capturedSample{value: datum, receivedAt: now()}
+		sample.receivedAt = now()
 		select {
 		case <-ctx.Done():
 			return nil

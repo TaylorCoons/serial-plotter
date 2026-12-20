@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"math"
 	"math/bits"
 	"slices"
 	"sort"
@@ -12,6 +13,8 @@ type extrema struct {
 	low, high int
 }
 
+var emptyExtrema = extrema{-1, -1}
+
 type plotPoint struct {
 	index int
 	value float32
@@ -22,9 +25,8 @@ type captureStart struct {
 	label string
 }
 
-type plotCapture struct {
-	captureStart
-	pointOffset int
+type sampleGap struct {
+	first, last int
 }
 
 // Overview holds the points to draw at the current width using original sample indices.
@@ -32,7 +34,8 @@ type Overview struct {
 	first    int
 	count    int
 	points   []plotPoint
-	captures []plotCapture
+	captures []captureStart
+	breaks   []int // Point offsets where a new trace begins.
 }
 
 // Series stores all samples and indexes the extrema of completed blocks.
@@ -41,6 +44,7 @@ type Series struct {
 	levels   [][]extrema // Level n summarizes blocks of baseBlockSize << n samples.
 	tail     extrema
 	captures []captureStart
+	gaps     []sampleGap
 }
 
 // BeginCapture labels subsequent samples and starts a new trace at the next sample.
@@ -58,10 +62,27 @@ func (s *Series) captureAfter(index int) int {
 	return sort.Search(len(s.captures), func(i int) bool { return s.captures[i].index > index })
 }
 
+func (s *Series) gapAtOrAfter(index int) int {
+	return sort.Search(len(s.gaps), func(i int) bool { return s.gaps[i].last >= index })
+}
+
+// AppendGap reserves a sample index without drawing a value there.
+func (s *Series) AppendGap() {
+	s.Append(float32(math.NaN()))
+}
+
 func (s *Series) Append(value float32) {
 	index := len(s.samples)
 	s.samples = append(s.samples, value)
-	point := extrema{low: index, high: index}
+	point := s.pointExtrema(index)
+	if point.low < 0 {
+		last := len(s.gaps) - 1
+		if last >= 0 && s.gaps[last].last == index-1 {
+			s.gaps[last].last = index
+		} else {
+			s.gaps = append(s.gaps, sampleGap{first: index, last: index})
+		}
+	}
 	if index%baseBlockSize == 0 {
 		s.tail = point
 	} else {
@@ -113,13 +134,23 @@ func (s *Series) LatestOverview(columns, limit int) Overview {
 	bucketCount := (end-1)/bucketSize - firstBucket + 1
 	view := Overview{first: first, count: count, points: make([]plotPoint, 0, min(count, 2*bucketCount+2))}
 	nextCapture := max(0, s.captureAfter(first)-1)
+	nextGap := s.gapAtOrAfter(first)
 	addPoint := func(index int) {
-		if len(view.points) > 0 && index <= view.points[len(view.points)-1].index {
+		if index < first || math.IsNaN(float64(s.samples[index])) || (len(view.points) > 0 && index <= view.points[len(view.points)-1].index) {
 			return
 		}
+		breakBefore := false
 		if nextCapture < len(s.captures) && s.captures[nextCapture].index <= index {
 			nextCapture = s.captureAfter(index)
-			view.captures = append(view.captures, plotCapture{s.captures[nextCapture-1], len(view.points)})
+			view.captures = append(view.captures, s.captures[nextCapture-1])
+			breakBefore = true
+		}
+		if nextGap < len(s.gaps) && s.gaps[nextGap].last < index {
+			nextGap = s.gapAtOrAfter(index)
+			breakBefore = true
+		}
+		if breakBefore && len(view.points) > 0 {
+			view.breaks = append(view.breaks, len(view.points))
 		}
 		view.points = append(view.points, plotPoint{index, s.samples[index]})
 	}
@@ -127,7 +158,7 @@ func (s *Series) LatestOverview(columns, limit int) Overview {
 	for bucket := firstBucket * bucketSize; bucket < end; bucket += bucketSize {
 		start, stop := max(first, bucket), min(bucket+bucketSize, end)
 		limits := s.rangeExtrema(start, stop)
-		indices := [4]int{limits.low, limits.high}
+		indices := [6]int{limits.low, limits.high}
 		keep := indices[:2]
 		if nextCapture < len(s.captures) && s.captures[nextCapture].index < stop {
 			// Keep both sides of the first boundary in this bucket. Additional
@@ -136,6 +167,16 @@ func (s *Series) LatestOverview(columns, limit int) Overview {
 			if i < len(s.captures) && s.captures[i].index < stop {
 				boundary := s.captures[i].index
 				keep = append(keep, max(first, boundary-1), boundary)
+			}
+		}
+		if len(s.gaps) > 0 {
+			// Preserve edges of a gap as well as the extrema in this bucket.
+			if i := s.gapAtOrAfter(start - 1); i < len(s.gaps) && s.gaps[i].first < stop {
+				gap := s.gaps[i]
+				keep = append(keep, gap.first-1)
+				if gap.last+1 < stop {
+					keep = append(keep, gap.last+1)
+				}
 			}
 		}
 		slices.Sort(keep)
@@ -148,11 +189,11 @@ func (s *Series) LatestOverview(columns, limit int) Overview {
 }
 
 func (s *Series) rangeExtrema(start, end int) extrema {
-	limits := extrema{low: start, high: start}
+	limits := emptyExtrema
 	if len(s.levels) > 0 {
 		// A recent window can start in the middle of a stored block.
 		for start < end && start%baseBlockSize != 0 {
-			limits = s.merge(limits, extrema{low: start, high: start})
+			limits = s.merge(limits, s.pointExtrema(start))
 			start++
 		}
 		for end-start >= baseBlockSize {
@@ -166,12 +207,25 @@ func (s *Series) rangeExtrema(start, end int) extrema {
 	}
 	// Scan any trailing partial block, or the entire range for a standalone slice.
 	for i := start; i < end; i++ {
-		limits = s.merge(limits, extrema{low: i, high: i})
+		limits = s.merge(limits, s.pointExtrema(i))
 	}
 	return limits
 }
 
+func (s *Series) pointExtrema(index int) extrema {
+	if math.IsNaN(float64(s.samples[index])) {
+		return emptyExtrema
+	}
+	return extrema{low: index, high: index}
+}
+
 func (s *Series) merge(a, b extrema) extrema {
+	if a.low < 0 {
+		return b
+	}
+	if b.low < 0 {
+		return a
+	}
 	if s.samples[b.low] < s.samples[a.low] {
 		a.low = b.low
 	}

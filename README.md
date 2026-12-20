@@ -17,7 +17,7 @@ I use the serial plotter when helping write and debug arduino scripts and with t
    - Each **Start** keeps earlier readings and begins a separate trace. Dividers mark capture boundaries and labels identify the signals where space permits. **Clear** removes the previous traces.
    - Switch from **Full capture** to **Latest samples** and enter a sample count to zoom into the end of a capture. The axes use that window and keep the original sample indices.
    - On desktop, choose a folder and file name to export. An existing local CSV is replaced after the temporary file is written and closed successfully.
-   - Select **CSV elapsed time** before saving to add `elapsed_s` after `index,value`. The app measures seconds from the first sample after opening the app or clearing the plot, including pauses across Stop and Start. The time reflects when the app received each decoded sample.
+   - Select **CSV elapsed time** before saving to add `elapsed_s` to the export. The app measures seconds from the first sample after opening the app or clearing the plot, including pauses across Stop and Start. The time reflects when the app received each decoded sample.
  - Serial port resource is released when the application is not graphing (allowing other applications to upload)
  - Mobile friendly -- this allows you to view the serial data from an arduino with your phone instead of dragging a laptop around!
  - Filtering functions -- apply causal filters to help with data plotted from noisy sensors
@@ -31,7 +31,9 @@ Send one sample per line, such as `Temperature:-2.5`. Both LF and CRLF line endi
 
 Leave **Signal name** blank to plot the first field of each line. Invalid samples and lines longer than 4096 bytes, including the line ending, are skipped.
 
-During a serial capture, the status shows whether bytes are arriving and how the latest complete line was handled. A line with other valid signals but no selected name counts as missing. An invalid selected value counts as malformed if the line has no valid value for that name. The status reports silence after two seconds without bytes, and the totals restart on each **Start**.
+To compare two signals, choose distinct names in **Signal name** and **Second signal** before starting. The traces share a Y-axis and a frame index. Each line with a finite labeled value advances the index, and a missing or invalid selected value leaves a gap in that trace. Filters run independently for each signal. CSVs containing comparison frames add a `value_2` column and leave missing values blank.
+
+During a serial capture, the status shows whether bytes are arriving and how the latest complete line was handled. A line with other valid signals but no selected name counts as missing. In single-signal mode, an invalid value for the selected name counts as malformed. In comparison mode, a partial frame counts as both a sample and a frame with a missing signal. The status reports silence after two seconds without bytes, and the totals restart on each **Start**.
 
 ## Development
 

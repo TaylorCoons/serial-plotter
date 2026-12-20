@@ -24,7 +24,7 @@ type SerialPort struct {
 	baud     int
 	port     serial.Port
 	reader   *bufio.Reader
-	signal   string
+	signals  [2]string
 	onSignal func(string)
 	status   *CaptureStatus
 }
@@ -116,12 +116,18 @@ func parseField(field string) (string, float32, error) {
 	return name, float32(datum), nil
 }
 
-func (s *SerialPort) frameValue(line string) (float32, FrameResult, error) {
-	var sample float32
-	var found bool
+// Frame is one complete line. Present distinguishes missing readings from zero.
+type Frame struct {
+	Values  [2]float32
+	Present [2]bool
+}
+
+func (s *SerialPort) frameValues(line string) (Frame, FrameResult, error) {
+	var frame Frame
 	var hasValidField bool
 	var invalidSelection bool
 	var firstError error
+	comparison := s.signals[1] != ""
 	for first := true; ; first = false {
 		field, rest, more := strings.Cut(line, ",")
 		name, value, err := parseField(field)
@@ -130,26 +136,33 @@ func (s *SerialPort) frameValue(line string) (float32, FrameResult, error) {
 			if s.onSignal != nil {
 				s.onSignal(name)
 			}
-		} else if name != "" && name == s.signal {
+		} else if name != "" && name == s.signals[0] {
 			invalidSelection = true
 		}
-		if s.signal == "" && first {
-			sample, found, firstError = value, err == nil, err
-		} else if err == nil && !found && name == s.signal {
-			sample, found = value, true
+		if s.signals[0] == "" && first {
+			frame.Values[0], frame.Present[0], firstError = value, err == nil, err
+		} else if err == nil && !frame.Present[0] && name == s.signals[0] {
+			frame.Values[0], frame.Present[0] = value, true
 		}
-		if !more || (s.onSignal == nil && (found || firstError != nil)) {
+		if err == nil && !frame.Present[1] && name == s.signals[1] {
+			frame.Values[1], frame.Present[1] = value, true
+		}
+		selected := frame.Present[0] && (!comparison || frame.Present[1])
+		if !more || (s.onSignal == nil && (selected || firstError != nil)) {
 			break
 		}
 		line = rest
 	}
-	if found {
-		return sample, SampleReceived, nil
+	if frame.Present[0] && (!comparison || frame.Present[1]) {
+		return frame, SampleReceived, nil
 	}
-	if s.signal != "" && hasValidField && !invalidSelection {
-		return 0, MissingSignal, nil
+	if frame.Present[0] || frame.Present[1] {
+		return frame, PartialFrame, nil
 	}
-	return 0, MalformedFrame, firstError
+	if hasValidField && (comparison || (s.signals[0] != "" && !invalidSelection)) {
+		return frame, MissingSignal, nil
+	}
+	return frame, MalformedFrame, firstError
 }
 
 func New(portName string, baud int) *SerialPort {
@@ -162,7 +175,16 @@ func New(portName string, baud int) *SerialPort {
 // SelectSignal configures a capture before Open. An empty name reads the first field.
 // onSignal, if set, observes each valid label on the capture goroutine.
 func (s *SerialPort) SelectSignal(name string, onSignal func(string)) {
-	s.signal = strings.TrimSpace(name)
+	s.SelectSignals(name, "", onSignal)
+}
+
+// SelectSignals configures the names to read. Comparison requires two distinct names.
+func (s *SerialPort) SelectSignals(first, second string, onSignal func(string)) {
+	first, second = strings.TrimSpace(first), strings.TrimSpace(second)
+	if first == "" || first == second {
+		second = ""
+	}
+	s.signals = [2]string{first, second}
 	s.onSignal = onSignal
 }
 
@@ -182,18 +204,28 @@ func (s *SerialPort) readLine() ([]byte, error) {
 
 func (s *SerialPort) ReadSource() (float32, error) {
 	for {
+		frame, err := s.ReadFrame()
+		if err != nil || frame.Present[0] {
+			return frame.Values[0], err
+		}
+	}
+}
+
+// ReadFrame returns a complete selected reading, or a valid line with gaps in comparison mode.
+func (s *SerialPort) ReadFrame() (Frame, error) {
+	for {
 		line, err := s.readLine()
 		if err != nil {
 			var parseErr *ParseError
 			if errors.As(err, &parseErr) {
 				s.status.recordFrame(MalformedFrame)
 			}
-			return 0, err
+			return Frame{}, err
 		}
-		value, result, err := s.frameValue(string(line))
+		frame, result, err := s.frameValues(string(line))
 		s.status.recordFrame(result)
-		if result == SampleReceived || err != nil {
-			return value, err
+		if result == SampleReceived || result == PartialFrame || (s.signals[1] != "" && result == MissingSignal) || err != nil {
+			return frame, err
 		}
 	}
 }

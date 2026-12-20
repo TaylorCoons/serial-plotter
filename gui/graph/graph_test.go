@@ -10,6 +10,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/theme"
 )
 
 func TestUpdateDrawsConstantYAxis(t *testing.T) {
@@ -228,6 +229,67 @@ func TestSingleSampleCapturesDrawIsolatedPoints(t *testing.T) {
 	g.UpdateOverview(plot, series.Overview(1))
 	if len(g.lines) != 0 || len(g.isolatedPoints) != 2 || len(g.captureGuides) != 1 {
 		t.Fatal("expected two separate points and a divider for two one-sample captures of the same signal")
+	}
+}
+
+func TestComparisonBreaksOnlyTheMissingTraceAtEachFrame(t *testing.T) {
+	app := test.NewTempApp(t)
+	app.Settings().SetTheme(theme.LightTheme())
+	const warmup, count = 1500, 8192
+	const primaryGap, secondGap = 2401, 5201
+	var primary, secondary Series
+	primary.BeginCapture("Warmup")
+	for range warmup {
+		primary.Append(4)
+	}
+	primary.BeginCapture("Ramp")
+	secondary.BeginCapture("Noise")
+	for i := range count {
+		if i == primaryGap {
+			primary.AppendGap()
+		} else {
+			primary.Append(4)
+		}
+		if i == secondGap {
+			secondary.AppendGap()
+		} else {
+			secondary.Append(10)
+		}
+	}
+	plot := container.NewWithoutLayout()
+	plot.Resize(fyne.NewSize(480, 240))
+	g := &GraphStruct{}
+	for _, tc := range []struct{ columns, latest int }{{1, 0}, {40, 0}, {1, 6000}} {
+		view := primary.LatestOverview(tc.columns, tc.latest)
+		comparison := secondary.LatestOverview(tc.columns, tc.latest)
+		g.UpdateComparison(plot, view, comparison)
+		if len(g.lines) > 12*tc.columns+10 {
+			t.Fatalf("at %+v, drew %d lines for the two traces", tc, len(g.lines))
+		}
+		if tc.latest == 0 && len(g.captureGuides) != 1 {
+			t.Fatalf("at %+v, expected one shared divider for the comparison capture", tc)
+		}
+		axis := g.createAxisRange(plot.Size(), view, comparison)
+		gaps := [2]float32{
+			axis.xPosition(warmup+primaryGap, view.first, view.count),
+			axis.xPosition(warmup+secondGap, view.first, view.count),
+		}
+		var crossedOther [2]bool
+		for _, line := range g.lines {
+			i := 0
+			if line.StrokeColor == theme.Color(theme.ColorNameSuccess) {
+				i = 1
+			}
+			if line.Position1.X <= gaps[i] && gaps[i] <= line.Position2.X {
+				t.Errorf("at %+v, trace %d crossed its own gap", tc, i+1)
+			}
+			if line.Position1.X <= gaps[1-i] && gaps[1-i] <= line.Position2.X {
+				crossedOther[i] = true
+			}
+		}
+		if !crossedOther[0] || !crossedOther[1] {
+			t.Errorf("at %+v, missing continuous readings opposite the gaps: %v", tc, crossedOther)
+		}
 	}
 }
 

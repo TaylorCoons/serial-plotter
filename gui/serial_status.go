@@ -24,6 +24,8 @@ func serialStatusHeading(s serial.CaptureSnapshot, now time.Time) string {
 		return "Malformed serial frame"
 	case s.Result == serial.MissingSignal:
 		return "Selected signal missing"
+	case s.Result == serial.PartialFrame:
+		return "Receiving samples with a missing signal"
 	default:
 		return "Receiving samples"
 	}

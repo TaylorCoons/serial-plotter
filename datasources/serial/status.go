@@ -11,6 +11,7 @@ const (
 	SampleReceived FrameResult = iota + 1
 	MalformedFrame
 	MissingSignal
+	PartialFrame
 )
 
 // CaptureSnapshot describes the input and complete lines seen in one capture.
@@ -60,6 +61,9 @@ func (s *CaptureStatus) recordFrame(result FrameResult) {
 	switch result {
 	case SampleReceived:
 		s.snapshot.Samples++
+	case PartialFrame:
+		s.snapshot.Samples++
+		s.snapshot.Missing++
 	case MalformedFrame:
 		s.snapshot.Malformed++
 	case MissingSignal:

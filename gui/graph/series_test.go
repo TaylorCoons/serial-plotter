@@ -95,7 +95,7 @@ func TestOverviewWithManyCapturesStaysWidthBounded(t *testing.T) {
 		t.Fatalf("overview of %d samples has %d points and %d represented captures", view.count, len(view.points), len(view.captures))
 	}
 	for i, capture := range view.captures {
-		if capture.pointOffset != i || capture.index != view.points[i].index {
+		if capture.index != view.points[i].index {
 			t.Errorf("capture %+v doesn't start at its sample %+v", capture, view.points[i])
 		}
 	}

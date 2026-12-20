@@ -28,20 +28,23 @@ import (
 )
 
 type appState struct {
-	dataSourceType string
-	serialPortName string
-	serialBaud     int
-	refreshPorts   *widget.Button
-	serialSignal   *widget.SelectEntry
-	serialSignals  []string
-	serialStatus   *widget.Label
-	dummySource    *dummy.Dummy
-	transform      transformers.Transformer
-	latestSamples  int
-	data           graph.Series
-	sampleElapsed  []time.Duration // Kept in sample order under dataMutex.
-	app            fyne.App
-	dataMutex      sync.RWMutex
+	dataSourceType  string
+	serialPortName  string
+	serialBaud      int
+	refreshPorts    *widget.Button
+	serialSignal    *widget.SelectEntry
+	secondSignal    *widget.SelectEntry
+	serialSignals   []string
+	serialStatus    *widget.Label
+	dummySource     *dummy.Dummy
+	transform       transformers.Transformer
+	secondTransform transformers.Transformer
+	latestSamples   int
+	data            graph.Series
+	secondData      graph.Series
+	sampleElapsed   []time.Duration // Kept in sample order under dataMutex.
+	app             fyne.App
+	dataMutex       sync.RWMutex
 }
 
 func (a *appState) DataSourcesPanel(serialSourceContainer *fyne.Container, dummySourceContainer *fyne.Container) *fyne.Container {
@@ -82,10 +85,13 @@ func (a *appState) serialSourceOptions(listPorts func() ([]string, error)) (*fyn
 	a.serialBaud = defaultBaudValue
 	a.serialSignal = widget.NewSelectEntry(nil)
 	a.serialSignal.SetPlaceHolder("Signal name (optional)")
+	a.secondSignal = widget.NewSelectEntry(nil)
+	a.secondSignal.SetPlaceHolder("Second signal (optional)")
 	portSelect := widget.NewSelect(nil, func(value string) {
 		if value != a.serialPortName {
 			a.serialSignals = nil
 			a.serialSignal.SetOptions(nil)
+			a.secondSignal.SetOptions(nil)
 		}
 		a.serialPortName = value
 		if value != "" && value != prefs.String(portKey) {
@@ -135,7 +141,7 @@ func (a *appState) serialSourceOptions(listPorts func() ([]string, error)) (*fyn
 	baudSelect.SetSelected(defaultBaud)
 	a.serialStatus = widget.NewLabel("Serial capture idle")
 	a.serialStatus.Wrapping = fyne.TextWrapWord
-	serialOptions := container.NewVBox(portSelect, a.refreshPorts, portError, baudSelect, a.serialSignal, a.serialStatus)
+	serialOptions := container.NewVBox(portSelect, a.refreshPorts, portError, baudSelect, a.serialSignal, a.secondSignal, a.serialStatus)
 	return serialOptions, nil
 }
 
@@ -163,10 +169,10 @@ func (a *appState) DummySourceOptions() *fyne.Container {
 }
 
 func (a *appState) TransformOptions() *fyne.Container {
-	transformMap := map[string]transformers.Transformer{
-		"None":                  passthrough.New(),
-		"Simple Moving Average": sma.New(3),
-		"Guassian Noise":        gaussian.New(0, 0.5),
+	transformMap := map[string]func() transformers.Transformer{
+		"None":                  func() transformers.Transformer { return passthrough.New() },
+		"Simple Moving Average": func() transformers.Transformer { return sma.New(3) },
+		"Guassian Noise":        func() transformers.Transformer { return gaussian.New(0, 0.5) },
 	}
 	transformKeys := []string{}
 	for k := range transformMap {
@@ -177,13 +183,13 @@ func (a *appState) TransformOptions() *fyne.Container {
 		selected = "None"
 	}
 	transformSelect := widget.NewSelect(transformKeys, func(value string) {
-		transform, ok := transformMap[value]
+		newTransform, ok := transformMap[value]
 		if !ok {
 			return
 		}
 		a.dataMutex.Lock()
-		transform.Reset()
-		a.transform = transform
+		a.transform = newTransform()
+		a.secondTransform = newTransform()
 		a.dataMutex.Unlock()
 		a.app.Preferences().SetString(preference.Transform.String(), value)
 	})
@@ -191,26 +197,34 @@ func (a *appState) TransformOptions() *fyne.Container {
 	return container.NewVBox(transformSelect)
 }
 
-func (a *appState) selectedSource() (datasources.DataSourcer, string) {
+func (a *appState) selectedSource() (datasources.DataSourcer, captureSelection, error) {
 	switch a.dataSourceType {
 	case "Dummy":
-		return a.dummySource, "Dummy"
+		return a.dummySource, captureSelection{primary: "Dummy"}, nil
 	case "Serial":
 		source := serial.New(a.serialPortName, a.serialBaud)
-		var signal string
+		var selection captureSelection
 		if a.serialSignal != nil {
-			signal = strings.TrimSpace(a.serialSignal.Text)
-			source.SelectSignal(signal, a.serialSignalObserver())
+			selection.primary = strings.TrimSpace(a.serialSignal.Text)
 		}
-		if signal == "" {
-			signal = "First field"
+		if a.secondSignal != nil {
+			selection.secondary = strings.TrimSpace(a.secondSignal.Text)
 		}
-		return source, signal
+		if selection.secondary != "" && (selection.primary == "" || selection.primary == selection.secondary) {
+			return nil, selection, fmt.Errorf("choose two different signal names to compare them")
+		}
+		if a.serialSignal != nil {
+			source.SelectSignals(selection.primary, selection.secondary, a.serialSignalObserver())
+		}
+		if selection.primary == "" {
+			selection.primary = "First field"
+		}
+		return source, selection, nil
 	}
-	return nil, ""
+	return nil, captureSelection{}, fmt.Errorf("unknown data source selected")
 }
 
-func (a *appState) ControlsPanel(samples chan<- capturedSample, clearPlot chan<- struct{}, captureStarts chan<- string, window fyne.Window) *fyne.Container {
+func (a *appState) ControlsPanel(samples chan<- capturedSample, clearPlot chan<- struct{}, captureStarts chan<- captureSelection, window fyne.Window) *fyne.Container {
 	var cancelCapture context.CancelFunc
 	var startButtonContainer *fyne.Container
 	var stopButtonContainer *fyne.Container
@@ -224,18 +238,18 @@ func (a *appState) ControlsPanel(samples chan<- capturedSample, clearPlot chan<-
 			return
 		}
 		var refreshPorts *widget.Button
-		var signalPicker *widget.SelectEntry
+		var signalPickers [2]*widget.SelectEntry
 		if a.dataSourceType == "Serial" {
 			if a.serialPortName == "" {
 				dialog.ShowInformation("Serial Port", "Select a serial port before starting. Use Refresh Ports to look for connected devices.", window)
 				return
 			}
 			refreshPorts = a.refreshPorts
-			signalPicker = a.serialSignal
+			signalPickers = [2]*widget.SelectEntry{a.serialSignal, a.secondSignal}
 		}
-		source, captureLabel := a.selectedSource()
-		if source == nil {
-			dialog.ShowError(fmt.Errorf("unknown data source selected"), window)
+		source, selection, err := a.selectedSource()
+		if err != nil {
+			dialog.ShowError(err, window)
 			return
 		}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -243,8 +257,10 @@ func (a *appState) ControlsPanel(samples chan<- capturedSample, clearPlot chan<-
 		if refreshPorts != nil {
 			refreshPorts.Disable()
 		}
-		if signalPicker != nil {
-			signalPicker.Disable()
+		for _, picker := range signalPickers {
+			if picker != nil {
+				picker.Disable()
+			}
 		}
 		statusLabel := a.serialStatus
 		var status *serial.CaptureStatus
@@ -261,7 +277,7 @@ func (a *appState) ControlsPanel(samples chan<- capturedSample, clearPlot chan<-
 			// Start the new trace and reset its filter before publishing samples.
 			select {
 			case <-ctx.Done():
-			case captureStarts <- captureLabel:
+			case captureStarts <- selection:
 				err = capture(ctx, source, samples, time.Now)
 			}
 			cancel()
@@ -270,8 +286,10 @@ func (a *appState) ControlsPanel(samples chan<- capturedSample, clearPlot chan<-
 				if refreshPorts != nil {
 					refreshPorts.Enable()
 				}
-				if signalPicker != nil {
-					signalPicker.Enable()
+				for _, picker := range signalPickers {
+					if picker != nil {
+						picker.Enable()
+					}
 				}
 				startButtonContainer.Show()
 				stopButtonContainer.Hide()
@@ -308,9 +326,11 @@ func (a *appState) setupGraph(plot *fyne.Container) func() {
 	var graphView graph.GraphStruct
 	redraw := func() {
 		a.dataMutex.RLock()
-		view := a.data.LatestOverview(int(plot.Size().Width), a.latestSamples)
+		width := int(plot.Size().Width)
+		view := a.data.LatestOverview(width, a.latestSamples)
+		comparison := a.secondData.LatestOverview(width, a.latestSamples)
 		a.dataMutex.RUnlock()
-		graphView.UpdateOverview(plot, view)
+		graphView.UpdateComparison(plot, view, comparison)
 		plot.Refresh()
 	}
 	redraw()
@@ -336,7 +356,7 @@ func (graphLayout) MinSize([]fyne.CanvasObject) fyne.Size { return fyne.Size{} }
 func Main() {
 	dataChannel := make(chan capturedSample)
 	clearPlot := make(chan struct{})
-	captureStarts := make(chan string)
+	captureStarts := make(chan captureSelection)
 
 	app := app.New()
 	appState := &appState{app: app}

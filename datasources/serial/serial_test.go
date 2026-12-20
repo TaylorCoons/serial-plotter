@@ -87,6 +87,32 @@ func TestSignalDiscoveryPreservesFirstFieldMode(t *testing.T) {
 	}
 }
 
+func TestReadFramePairsReorderedFieldsAndKeepsMissingSlots(t *testing.T) {
+	const input = "Noise:10,Ramp:1\r\nRamp:2,Noise:20\nNoise:30\nRamp:4,Noise:NaN\nOther:5\nbooting\nNoise:60,Ramp:0\n"
+	source := SerialPort{reader: bufio.NewReaderSize(iotest.OneByteReader(strings.NewReader(input)), maxLineBytes)}
+	source.SelectSignals("Ramp", " Noise ", nil)
+	status := source.TrackStatus()
+	want := []Frame{
+		{[2]float32{1, 10}, [2]bool{true, true}},
+		{[2]float32{2, 20}, [2]bool{true, true}},
+		{[2]float32{0, 30}, [2]bool{false, true}},
+		{[2]float32{4, 0}, [2]bool{true, false}},
+		{},
+		{[2]float32{0, 60}, [2]bool{true, true}},
+	}
+	for i, expected := range want {
+		if got, err := source.ReadFrame(); err != nil || got != expected {
+			t.Fatalf("frame %d = %+v, %v, want %+v", i, got, err, expected)
+		}
+	}
+	if _, err := source.ReadFrame(); !errors.Is(err, io.EOF) {
+		t.Fatalf("after frames: %v, want EOF", err)
+	}
+	if got := status.Snapshot(); got.Samples != 5 || got.Missing != 3 || got.Malformed != 1 {
+		t.Errorf("status = %+v, want five frames with samples, three with gaps, and one malformed", got)
+	}
+}
+
 func TestReadSourceRecoversAfterInvalidLines(t *testing.T) {
 	input := "booting\nTemperature:1.2.3\nTemperature:NaN\n" +
 		strings.Repeat("x", maxLineBytes) + "Temperature:99\nTemperature:7\n"
