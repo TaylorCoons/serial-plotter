@@ -15,6 +15,7 @@ I use the serial plotter when helping write and debug arduino scripts and with t
 ## Features
  - Long captures fit the plot width while preserving peaks and dips. CSV includes every captured sample.
    - Switch from **Full capture** to **Latest samples** and enter a sample count to zoom into the end of a capture. The axes use that window and keep the original sample indices.
+   - On desktop, choose a folder and file name to export. An existing local CSV is replaced after the temporary file is written and closed successfully.
  - Serial port resource is released when the application is not graphing (allowing other applications to upload)
  - Mobile friendly -- this allows you to view the serial data from an arduino with your phone instead of dragging a laptop around!
  - Filtering functions -- apply causal filters to help with data plotted from noisy sensors

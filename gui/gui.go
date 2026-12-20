@@ -14,7 +14,6 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/widget"
 	"github.com/taylorcoons/serial-plotter/datasources"
 	"github.com/taylorcoons/serial-plotter/datasources/dummy"
@@ -273,29 +272,7 @@ func (a *appState) ControlsPanel(samples chan<- float32, clearPlot, resetFilter 
 		snapshot := a.data.Samples()
 		a.dataMutex.RUnlock()
 
-		if len(snapshot) == 0 {
-			dialog.ShowInformation("Save CSV", "No data to save.", window)
-			return
-		}
-
-		file := dialog.NewFileSave(func(writer fyne.URIWriteCloser, openErr error) {
-			if writer == nil && openErr == nil {
-				return // The user canceled.
-			}
-			go func() {
-				err := saveCSVFile(snapshot, writer, openErr)
-				fyne.Do(func() {
-					if err != nil {
-						dialog.ShowError(fmt.Errorf("save failed: %w", err), window)
-						return
-					}
-					dialog.ShowInformation("CSV saved", fmt.Sprintf("Saved %d samples.", len(snapshot)), window)
-				})
-			}()
-		}, window)
-		file.SetFilter(storage.NewExtensionFileFilter([]string{".csv"}))
-		file.SetFileName(time.Now().Format("serial_data_20060102_150405.csv"))
-		file.Show()
+		showCSVSaveDialog(snapshot, window)
 	})
 	startButton.Importance = widget.LowImportance
 	stopButton.Importance = widget.LowImportance
