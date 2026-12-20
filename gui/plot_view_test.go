@@ -2,7 +2,9 @@ package gui
 
 import (
 	"bytes"
+	"math"
 	"slices"
+	"strconv"
 	"testing"
 
 	"fyne.io/fyne/v2"
@@ -34,7 +36,7 @@ func TestLatestSamplesRescalesAndKeepsFullExport(t *testing.T) {
 	view := controls.Objects[0].(*widget.Select)
 	count := controls.Objects[1].(*fyne.Container).Objects[0].(*widget.Entry)
 
-	checkAxes := func(first, last, highest string) {
+	checkAxes := func(first, last string, highestSample float64) {
 		t.Helper()
 		var xLabels, yLabels []string
 		bottom := plot.Objects[0].(*canvas.Line).Position1.Y
@@ -50,20 +52,28 @@ func TestLatestSamplesRescalesAndKeepsFullExport(t *testing.T) {
 		if len(xLabels) == 0 || xLabels[0] != first || xLabels[len(xLabels)-1] != last {
 			t.Errorf("X-axis labels %v, want endpoints %s and %s", xLabels, first, last)
 		}
-		if !slices.Contains(yLabels, highest) || (highest != "10000" && slices.Contains(yLabels, "10000")) {
-			t.Errorf("Y-axis labels %v, want range scaled to %s", yLabels, highest)
+		highestTick := math.Inf(-1)
+		for _, label := range yLabels {
+			value, err := strconv.ParseFloat(label, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			highestTick = max(highestTick, value)
+		}
+		if highestTick < highestSample || highestTick > 2*highestSample {
+			t.Errorf("Y-axis labels %v, want range scaled to %g", yLabels, highestSample)
 		}
 	}
-	checkAxes("0", "100002", "10000")
+	checkAxes("0", "100002", 10_000)
 	view.SetSelected("Latest samples")
-	checkAxes("99003", "100002", "5")
+	checkAxes("99003", "100002", 5)
 	count.SetText("100")
-	checkAxes("99903", "100002", "5")
+	checkAxes("99903", "100002", 5)
 	count.SetText("0")
 	if err := count.Validate(); err == nil {
 		t.Error("zero sample count passed validation")
 	}
-	checkAxes("99903", "100002", "5")
+	checkAxes("99903", "100002", 5)
 
 	var output bytes.Buffer
 	if err := exportDataToCSV(state.data.Samples(), &output); err != nil {
@@ -75,9 +85,9 @@ func TestLatestSamplesRescalesAndKeepsFullExport(t *testing.T) {
 
 	state.data.Append(6)
 	redraw()
-	checkAxes("99904", "100003", "6")
+	checkAxes("99904", "100003", 6)
 	count.SetText("1")
-	checkAxes("100003", "100003", "6")
+	checkAxes("100003", "100003", 6)
 	if !slices.ContainsFunc(plot.Objects, func(obj fyne.CanvasObject) bool {
 		_, ok := obj.(*canvas.Circle)
 		return ok
@@ -85,5 +95,5 @@ func TestLatestSamplesRescalesAndKeepsFullExport(t *testing.T) {
 		t.Error("expected a visible point for the one-sample window")
 	}
 	view.SetSelected("Full capture")
-	checkAxes("0", "100003", "10000")
+	checkAxes("0", "100003", 10_000)
 }

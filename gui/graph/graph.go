@@ -30,11 +30,7 @@ type plotBounds struct {
 }
 
 type axisRange struct {
-	realizedMin float64
-	realizedMax float64
-	numTicks    int
-	tickMin     float64
-	tickMax     float64
+	yScale
 	xLabelWidth float32
 	bounds      plotBounds
 }
@@ -50,15 +46,6 @@ func (a *axisRange) xPosition(index, first, count int) float32 {
 	}
 	fraction := float64(index-first) / float64(count-1)
 	return a.bounds.left + float32(fraction*float64(a.bounds.right-a.bounds.left))
-}
-
-func (a *axisRange) yTick(index int) (float64, string) {
-	if a.numTicks == 1 {
-		return a.tickMin, strconv.FormatFloat(a.tickMin, 'g', -1, 32)
-	}
-	fraction := float64(index) / float64(a.numTicks-1)
-	value := a.tickMin + fraction*(a.tickMax-a.tickMin)
-	return value, strconv.FormatFloat(math.Round(value), 'f', 0, 64)
 }
 
 func (g *GraphStruct) Show(graphContainer *fyne.Container) {
@@ -99,38 +86,17 @@ func (g *GraphStruct) createAxisRange(size fyne.Size, data Overview) axisRange {
 			yMax = max(yMax, float64(point.value))
 		}
 	}
-	span := yMax - yMin
-	tickSize := 1.0
-	for span/tickSize > 10 {
-		tickSize *= 10
-	}
-	padding := tickSize / 2
-	if span == 0 {
-		// Scale the padding with large constants so the bounds stay distinct.
-		padding = max(padding, math.Abs(yMin)*0.01)
-	}
-
-	axis := axisRange{
-		realizedMin: yMin - padding,
-		realizedMax: yMax + padding,
-		numTicks:    int(math.Round(span/tickSize)) + 1,
-		tickMin:     math.Round(yMin/tickSize) * tickSize,
-		tickMax:     math.Round(yMax/tickSize) * tickSize,
-	}
-	if axis.numTicks == 1 {
-		axis.tickMin = yMin + span/2
-		axis.tickMax = axis.tickMin
-	}
 	textSize := theme.TextSize()
+	xLabel := fyne.MeasureText(strconv.Itoa(max(0, data.first+data.count-1)), textSize, fyne.TextStyle{})
+	plotHeight := size.Height - 2*plotInset - 1.5*xLabel.Height - tickLength - labelGap
+	intervals := max(2, min(8, int(plotHeight/(xLabel.Height+labelGap))-1))
+	axis := axisRange{yScale: newYScale(yMin, yMax, intervals), xLabelWidth: xLabel.Width}
 	var yLabelWidth, yLabelHeight float32
-	for i := 0; i < axis.numTicks; i++ {
-		_, label := axis.yTick(i)
-		labelSize := fyne.MeasureText(label, textSize, fyne.TextStyle{})
+	for _, tick := range axis.yTicks {
+		labelSize := fyne.MeasureText(tick.label, textSize, fyne.TextStyle{})
 		yLabelWidth = max(yLabelWidth, labelSize.Width)
 		yLabelHeight = max(yLabelHeight, labelSize.Height)
 	}
-	xLabel := fyne.MeasureText(strconv.Itoa(max(0, data.first+data.count-1)), textSize, fyne.TextStyle{})
-	axis.xLabelWidth = xLabel.Width
 	axis.bounds = plotBounds{
 		left:   plotInset + max(yLabelWidth+tickLength+labelGap, xLabel.Width/2),
 		top:    plotInset + yLabelHeight/2,
@@ -194,19 +160,23 @@ func (g *GraphStruct) addXTicks(size fyne.Size, axis *axisRange, first, count in
 func (g *GraphStruct) addYTicks(axis *axisRange, foreground color.Color) {
 	g.yLabels = []*canvas.Text{}
 	g.yTicks = []*canvas.Line{}
-	for index := 0; index < axis.numTicks; index++ {
-		yTick := &canvas.Line{}
-		yValue, label := axis.yTick(index)
-		yLabel := canvas.NewText(label, foreground)
+	previousTop := float32(math.Inf(1))
+	for _, tick := range axis.yTicks {
+		yLabel := canvas.NewText(tick.label, foreground)
 		labelSize := yLabel.MinSize()
+		tickHeight := axis.yPosition(tick.value)
+		top := tickHeight - labelSize.Height/2
+		if top+labelSize.Height+labelGap > previousTop {
+			continue
+		}
+		previousTop = top
 		yLabel.Resize(labelSize)
-		tickHeight := axis.yPosition(yValue)
-		yLabel.Move(fyne.NewPos(axis.bounds.left-tickLength-labelGap-labelSize.Width, tickHeight-labelSize.Height/2))
-		yTick.Position1 = fyne.NewPos(axis.bounds.left-tickLength, tickHeight)
-		yTick.Position2 = fyne.NewPos(axis.bounds.left, tickHeight)
-		yTick.StrokeColor = foreground
-		yTick.StrokeWidth = 2
-		g.yTicks = append(g.yTicks, yTick)
+		yLabel.Move(fyne.NewPos(axis.bounds.left-tickLength-labelGap-labelSize.Width, top))
+		g.yTicks = append(g.yTicks, &canvas.Line{
+			StrokeWidth: 2, StrokeColor: foreground,
+			Position1: fyne.NewPos(axis.bounds.left-tickLength, tickHeight),
+			Position2: fyne.NewPos(axis.bounds.left, tickHeight),
+		})
 		g.yLabels = append(g.yLabels, yLabel)
 	}
 }

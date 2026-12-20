@@ -3,6 +3,8 @@ package graph
 import (
 	"math"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"fyne.io/fyne/v2"
@@ -116,21 +118,70 @@ func TestUpdateKeepsLabelsAndTraceInsidePlot(t *testing.T) {
 	}
 }
 
+func TestUpdateDrawsDistinctFractionalYTicks(t *testing.T) {
+	test.NewTempApp(t)
+	for _, tc := range []struct {
+		name string
+		data []float32
+	}{
+		{"positive fractions", []float32{20.6, 21.2}},
+		{"negative fractions", []float32{-3.10, -3.04}},
+		{"across zero", []float32{-0.003, 0.004}},
+		{"very small values", []float32{3.5e-8, 4.2e-8}},
+		{"large varying values", []float32{9.9e8, 1.23e9}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plot := container.NewWithoutLayout()
+			g := &GraphStruct{}
+			for _, size := range []fyne.Size{fyne.NewSize(360, 240), fyne.NewSize(140, 110)} {
+				plot.Resize(size)
+				g.Update(plot, tc.data)
+				if len(g.yTicks) != len(g.yLabels) || len(g.yLabels) < 2 {
+					t.Fatalf("got %d ticks and %d labels at %v, want at least two labeled ticks", len(g.yTicks), len(g.yLabels), size)
+				}
+				previousValue := math.Inf(-1)
+				previousTop := size.Height
+				fractional := false
+				for i, label := range g.yLabels {
+					value, err := strconv.ParseFloat(label.Text, 64)
+					if err != nil || !(value > previousValue) {
+						t.Errorf("Y tick %q follows %g at %v, want strictly increasing labels", label.Text, previousValue, size)
+					}
+					previousValue = value
+					fractional = fractional || strings.ContainsAny(label.Text, ".e")
+					pos := label.Position()
+					labelSize := label.MinSize()
+					if pos.X < 0 || pos.X+labelSize.Width > size.Width || pos.Y < 0 || pos.Y+labelSize.Height > previousTop {
+						t.Errorf("Y label %q overlaps or extends beyond the plot at %v", label.Text, size)
+					}
+					previousTop = pos.Y
+					if i > 0 && g.yTicks[i-1].Position1.Y <= g.yTicks[i].Position1.Y {
+						t.Errorf("Y tick %q overlaps the previous tick at %v", label.Text, size)
+					}
+				}
+				if !fractional {
+					t.Errorf("expected fractional precision at %v", size)
+				}
+			}
+		})
+	}
+}
+
 func TestUpdateExpandsYAxisAsSamplesVary(t *testing.T) {
 	test.NewTempApp(t)
 	plot := container.NewWithoutLayout()
 	plot.Resize(fyne.NewSize(360, 240))
 	g := &GraphStruct{}
 	g.Update(plot, []float32{0, 0.25})
-	if len(g.yLabels) != 1 || g.yLabels[0].Text != "0.125" {
-		t.Fatal("expected a single tick at the center of the narrow range")
+	if len(g.yLabels) < 2 || g.yLabels[len(g.yLabels)-1].Text != "0.25" {
+		t.Fatal("expected distinct ticks across the narrow range")
 	}
-
 	g.Update(plot, []float32{0, 0.25, 2})
-	if len(g.yLabels) != 3 || g.yLabels[0].Text != "0" || g.yLabels[2].Text != "2" {
+	last := len(g.yLabels) - 1
+	if last < 1 || g.yLabels[0].Text != "0" || g.yLabels[last].Text != "2" {
 		t.Fatal("expected ticks from 0 to 2 once the data range expands")
 	}
-	if !(g.yTicks[0].Position1.Y > g.yTicks[2].Position1.Y) {
+	if !(g.yTicks[0].Position1.Y > g.yTicks[last].Position1.Y) {
 		t.Error("expected higher values to appear above lower values")
 	}
 }
