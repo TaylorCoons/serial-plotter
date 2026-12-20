@@ -6,13 +6,19 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 func TestSaveLocalCSVWritesAndReplaces(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		overwrite bool
-	}{{"new file", false}, {"replace file", true}} {
+		name           string
+		overwrite      bool
+		includeElapsed bool
+		want           string
+	}{
+		{"new file", false, false, "index,value\n0,2.5\n1,-3\n"},
+		{"replace file with elapsed time", true, true, "index,value,elapsed_s\n0,2.5,0\n1,-3,0.125\n"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "capture.csv")
@@ -26,10 +32,11 @@ func TestSaveLocalCSVWritesAndReplaces(t *testing.T) {
 					}
 				}
 			}
-			if err := saveLocalCSV([]float32{2.5, -3}, path, tc.overwrite); err != nil {
+			data := csvData{samples: []float32{2.5, -3}, elapsed: []time.Duration{0, 125 * time.Millisecond}, includeElapsed: tc.includeElapsed}
+			if err := saveLocalCSV(data, path, tc.overwrite); err != nil {
 				t.Fatal(err)
 			}
-			checkCSVContents(t, path, "index,value\n0,2.5\n1,-3\n")
+			checkCSVContents(t, path, tc.want)
 			checkNoCSVTempFiles(t, dir)
 			if tc.overwrite && runtime.GOOS != "windows" {
 				info, err := os.Stat(path)
@@ -85,7 +92,7 @@ func TestSaveLocalCSVKeepsOriginalOnFailure(t *testing.T) {
 			}
 			var temp *failingCSVTemp
 			var replaceCalled bool
-			err := saveLocalCSVWith([]float32{2.5, -3}, path, true, func(dir string) (csvTempFile, error) {
+			err := saveLocalCSVWith(csvData{samples: []float32{2.5, -3}}, path, true, func(dir string) (csvTempFile, error) {
 				if dir != filepath.Dir(path) {
 					t.Fatalf("temporary file directory = %q, want %q", dir, filepath.Dir(path))
 				}
@@ -121,7 +128,7 @@ func TestSaveLocalCSVKeepsOriginalOnFailure(t *testing.T) {
 func TestSaveLocalCSVDoesNotReplaceFileThatAppearsDuringSave(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "capture.csv")
-	err := saveLocalCSVWith([]float32{1}, path, false, func(dir string) (csvTempFile, error) {
+	err := saveLocalCSVWith(csvData{samples: []float32{1}}, path, false, func(dir string) (csvTempFile, error) {
 		if err := os.WriteFile(path, []byte("new destination"), 0600); err != nil {
 			return nil, err
 		}

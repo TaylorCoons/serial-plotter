@@ -33,7 +33,7 @@ func (w *csvTestWriter) Close() error {
 
 func TestSaveCSVFileFlushesBeforeClosing(t *testing.T) {
 	writer := &csvTestWriter{}
-	if err := saveCSVFile([]float32{-2.5, 0, 3}, writer, nil); err != nil {
+	if err := saveCSVFile(csvData{samples: []float32{-2.5, 0, 3}}, writer, nil); err != nil {
 		t.Fatal(err)
 	}
 	if writer.closeCalls != 1 {
@@ -68,7 +68,7 @@ func TestSaveCSVFileReportsErrorsAndCloses(t *testing.T) {
 			if tc.writer != nil {
 				writer = tc.writer
 			}
-			err := saveCSVFile([]float32{1}, writer, tc.openErr)
+			err := saveCSVFile(csvData{samples: []float32{1}}, writer, tc.openErr)
 			if err == nil {
 				t.Fatal("save reported success despite a file error")
 			}

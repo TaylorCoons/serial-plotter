@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -28,6 +29,7 @@ func TestLatestSamplesRescalesAndKeepsFullExport(t *testing.T) {
 			value = -4
 		}
 		state.data.Append(value)
+		state.sampleElapsed = append(state.sampleElapsed, time.Duration(i)*time.Millisecond)
 	}
 	plot := container.NewWithoutLayout()
 	plot.Resize(fyne.NewSize(480, 240))
@@ -76,14 +78,15 @@ func TestLatestSamplesRescalesAndKeepsFullExport(t *testing.T) {
 	checkAxes("99903", "100002", 5)
 
 	var output bytes.Buffer
-	if err := exportDataToCSV(state.data.Samples(), &output); err != nil {
+	if err := exportDataToCSV(state.csvSnapshot(true), &output); err != nil {
 		t.Fatal(err)
 	}
-	if lines := bytes.Count(output.Bytes(), []byte{'\n'}); lines != total+1 || !bytes.Contains(output.Bytes(), []byte("99002,10000\n")) {
+	if lines := bytes.Count(output.Bytes(), []byte{'\n'}); lines != total+1 || !bytes.Contains(output.Bytes(), []byte("99002,10000,99.002\n")) {
 		t.Fatalf("CSV exported %d samples or dropped the early spike", lines-1)
 	}
 
 	state.data.Append(6)
+	state.sampleElapsed = append(state.sampleElapsed, total*time.Millisecond)
 	redraw()
 	checkAxes("99904", "100003", 6)
 	count.SetText("1")

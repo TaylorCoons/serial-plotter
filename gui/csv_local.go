@@ -27,13 +27,13 @@ func localCSVTarget(path string) (os.FileInfo, error) {
 	return info, nil
 }
 
-func saveLocalCSV(data []float32, path string, overwrite bool) error {
+func saveLocalCSV(data csvData, path string, overwrite bool) error {
 	return saveLocalCSVWith(data, path, overwrite, func(dir string) (csvTempFile, error) {
 		return os.CreateTemp(dir, ".serial-plotter-*.tmp")
 	}, os.Rename)
 }
 
-func saveLocalCSVWith(data []float32, path string, overwrite bool, createTemp func(string) (csvTempFile, error), replace func(string, string) error) (saveErr error) {
+func saveLocalCSVWith(data csvData, path string, overwrite bool, createTemp func(string) (csvTempFile, error), replace func(string, string) error) (saveErr error) {
 	checkTarget := func() (os.FileInfo, error) {
 		info, err := localCSVTarget(path)
 		if err == nil && info != nil && !overwrite {

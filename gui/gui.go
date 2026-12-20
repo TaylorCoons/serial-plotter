@@ -39,6 +39,7 @@ type appState struct {
 	transform      transformers.Transformer
 	latestSamples  int
 	data           graph.Series
+	sampleElapsed  []time.Duration // Kept in sample order under dataMutex.
 	app            fyne.App
 	dataMutex      sync.RWMutex
 }
@@ -209,7 +210,7 @@ func (a *appState) selectedSource() (datasources.DataSourcer, string) {
 	return nil, ""
 }
 
-func (a *appState) ControlsPanel(samples chan<- float32, clearPlot chan<- struct{}, captureStarts chan<- string, window fyne.Window) *fyne.Container {
+func (a *appState) ControlsPanel(samples chan<- capturedSample, clearPlot chan<- struct{}, captureStarts chan<- string, window fyne.Window) *fyne.Container {
 	var cancelCapture context.CancelFunc
 	var startButtonContainer *fyne.Container
 	var stopButtonContainer *fyne.Container
@@ -261,7 +262,7 @@ func (a *appState) ControlsPanel(samples chan<- float32, clearPlot chan<- struct
 			select {
 			case <-ctx.Done():
 			case captureStarts <- captureLabel:
-				err = capture(ctx, source, samples)
+				err = capture(ctx, source, samples, time.Now)
 			}
 			cancel()
 			fyne.Do(func() {
@@ -290,13 +291,9 @@ func (a *appState) ControlsPanel(samples chan<- float32, clearPlot chan<- struct
 	clearButton := widget.NewButton("Clear", func() {
 		clearPlot <- struct{}{}
 	})
+	includeElapsed := widget.NewCheck("CSV elapsed time", nil)
 	saveButton := widget.NewButton("Save", func() {
-		// The captured prefix stays valid as new samples arrive or Clear starts a new series.
-		a.dataMutex.RLock()
-		snapshot := a.data.Samples()
-		a.dataMutex.RUnlock()
-
-		showCSVSaveDialog(snapshot, window)
+		showCSVSaveDialog(a.csvSnapshot(includeElapsed.Checked), window)
 	})
 	startButton.Importance = widget.LowImportance
 	stopButton.Importance = widget.LowImportance
@@ -304,7 +301,7 @@ func (a *appState) ControlsPanel(samples chan<- float32, clearPlot chan<- struct
 	stopButtonContainer = container.NewStack(canvas.NewRectangle(color.RGBA{255, 0, 0, 127}), stopButton)
 	stopButtonContainer.Hide()
 
-	return container.NewVBox(startButtonContainer, stopButtonContainer, clearButton, saveButton)
+	return container.NewVBox(startButtonContainer, stopButtonContainer, clearButton, includeElapsed, saveButton)
 }
 
 func (a *appState) setupGraph(plot *fyne.Container) func() {
@@ -337,7 +334,7 @@ func (l graphLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 func (graphLayout) MinSize([]fyne.CanvasObject) fyne.Size { return fyne.Size{} }
 
 func Main() {
-	dataChannel := make(chan float32)
+	dataChannel := make(chan capturedSample)
 	clearPlot := make(chan struct{})
 	captureStarts := make(chan string)
 

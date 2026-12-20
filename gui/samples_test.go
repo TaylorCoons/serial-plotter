@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"bytes"
 	"context"
 	"slices"
 	"testing"
@@ -13,9 +14,9 @@ import (
 	"github.com/taylorcoons/serial-plotter/transformers/sma"
 )
 
-func TestMovingAverageResetsOnCaptureStartAndClear(t *testing.T) {
+func TestCollectionResetsMovingAverageAndPreservesElapsedTime(t *testing.T) {
 	state := appState{app: test.NewTempApp(t), transform: sma.New(3)}
-	samples := make(chan float32)
+	samples := make(chan capturedSample)
 	clearPlot := make(chan struct{})
 	captureStarts := make(chan string)
 	redraw := make(chan struct{}, 1)
@@ -35,14 +36,14 @@ func TestMovingAverageResetsOnCaptureStartAndClear(t *testing.T) {
 		})
 	}()
 
-	send := func(values ...float32) {
+	arrival := time.Unix(100, 0)
+	send := func(delay time.Duration, value float32) {
 		t.Helper()
-		for _, value := range values {
-			select {
-			case samples <- value:
-			case <-ctx.Done():
-				t.Fatal("timed out sending a sample")
-			}
+		arrival = arrival.Add(delay)
+		select {
+		case samples <- capturedSample{value: value, receivedAt: arrival}:
+		case <-ctx.Done():
+			t.Fatal("timed out sending a sample")
 		}
 	}
 	start := func(label string) {
@@ -88,19 +89,34 @@ func TestMovingAverageResetsOnCaptureStartAndClear(t *testing.T) {
 	}
 
 	start("Temperature")
-	send(9, 3)
+	send(0, 9)
+	send(125*time.Millisecond, 3)
 	start("Empty capture")
 	start("Ramp")
-	send(30, 6)
+	send(2*time.Second, 30)
+	send(375*time.Millisecond, 6)
 	checkPlot([]float32{9, 6, 30, 18})
 	checkCaptureLabels("Temperature", "Ramp")
+	snapshot := state.csvSnapshot(true)
+	send(time.Millisecond, 0)
 
 	select {
 	case clearPlot <- struct{}{}:
 	case <-ctx.Done():
 		t.Fatal("timed out clearing the plot")
 	}
-	send(-5, -3)
+	send(10*time.Second, -5)
+	send(50*time.Millisecond, -3)
 	checkPlot([]float32{-5, -4})
 	checkCaptureLabels("Ramp")
+	checkCSV := func(data csvData, want string) {
+		t.Helper()
+		var out bytes.Buffer
+		if err := exportDataToCSV(data, &out); err != nil || out.String() != want {
+			t.Errorf("CSV = %q, %v; want %q", out.String(), err, want)
+		}
+	}
+	checkCSV(snapshot, "index,value,elapsed_s\n0,9,0\n1,6,0.125\n2,30,2.125\n3,18,2.5\n")
+	checkCSV(state.csvSnapshot(true), "index,value,elapsed_s\n0,-5,0\n1,-4,0.05\n")
+	checkCSV(state.csvSnapshot(false), "index,value\n0,-5\n1,-4\n")
 }

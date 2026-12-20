@@ -14,8 +14,8 @@ import (
 	"fyne.io/fyne/v2/widget"
 )
 
-func showCSVSaveDialog(data []float32, window fyne.Window) {
-	if len(data) == 0 {
+func showCSVSaveDialog(data csvData, window fyne.Window) {
+	if len(data.samples) == 0 {
 		dialog.ShowInformation("Save CSV", "No data to save.", window)
 		return
 	}
@@ -24,7 +24,7 @@ func showCSVSaveDialog(data []float32, window fyne.Window) {
 		// Document providers supply a writer rather than a replaceable local path.
 		file := dialog.NewFileSave(func(writer fyne.URIWriteCloser, openErr error) {
 			if writer != nil || openErr != nil {
-				runCSVSave(len(data), window, func() error { return saveCSVFile(data, writer, openErr) })
+				runCSVSave(len(data.samples), window, func() error { return saveCSVFile(data, writer, openErr) })
 			}
 		}, window)
 		file.SetFilter(storage.NewExtensionFileFilter([]string{".csv"}))
@@ -87,7 +87,7 @@ func csvFileName(text string) (string, error) {
 	return name, nil
 }
 
-func confirmCSVSave(data []float32, destination fyne.URI, window fyne.Window) {
+func confirmCSVSave(data csvData, destination fyne.URI, window fyne.Window) {
 	local := destination.Scheme() == "file"
 	var exists bool
 	var err error
@@ -103,7 +103,7 @@ func confirmCSVSave(data []float32, destination fyne.URI, window fyne.Window) {
 	}
 
 	save := func(overwrite bool) {
-		runCSVSave(len(data), window, func() error {
+		runCSVSave(len(data.samples), window, func() error {
 			if local {
 				return saveLocalCSV(data, destination.Path(), overwrite)
 			}

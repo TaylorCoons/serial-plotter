@@ -17,6 +17,7 @@ I use the serial plotter when helping write and debug arduino scripts and with t
    - Each **Start** keeps earlier readings and begins a separate trace. Dividers mark capture boundaries and labels identify the signals where space permits. **Clear** removes the previous traces.
    - Switch from **Full capture** to **Latest samples** and enter a sample count to zoom into the end of a capture. The axes use that window and keep the original sample indices.
    - On desktop, choose a folder and file name to export. An existing local CSV is replaced after the temporary file is written and closed successfully.
+   - Select **CSV elapsed time** before saving to add `elapsed_s` after `index,value`. The app measures seconds from the first sample after opening the app or clearing the plot, including pauses across Stop and Start. The time reflects when the app received each decoded sample.
  - Serial port resource is released when the application is not graphing (allowing other applications to upload)
  - Mobile friendly -- this allows you to view the serial data from an arduino with your phone instead of dragging a laptop around!
  - Filtering functions -- apply causal filters to help with data plotted from noisy sensors

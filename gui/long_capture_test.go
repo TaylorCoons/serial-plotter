@@ -68,7 +68,7 @@ func TestLongCaptureFitsPlotAndExportsFullSnapshot(t *testing.T) {
 	}
 
 	// Save takes a read-only prefix. Later samples and Clear must not change it.
-	snapshot := state.data.Samples()
+	snapshot := state.csvSnapshot(false)
 	state.data.Append(99)
 	state.data = graph.Series{}
 	state.data.Append(12)

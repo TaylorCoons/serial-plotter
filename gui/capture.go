@@ -4,12 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/taylorcoons/serial-plotter/datasources"
 	"github.com/taylorcoons/serial-plotter/datasources/serial"
 )
 
-func capture(ctx context.Context, source datasources.DataSourcer, samples chan<- float32) (err error) {
+type capturedSample struct {
+	value      float32
+	receivedAt time.Time
+}
+
+func capture(ctx context.Context, source datasources.DataSourcer, samples chan<- capturedSample, now func() time.Time) (err error) {
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -38,10 +44,11 @@ func capture(ctx context.Context, source datasources.DataSourcer, samples chan<-
 			}
 			return fmt.Errorf("read data source: %w", readErr)
 		}
+		sample := capturedSample{value: datum, receivedAt: now()}
 		select {
 		case <-ctx.Done():
 			return nil
-		case samples <- datum:
+		case samples <- sample:
 		}
 	}
 	return nil
