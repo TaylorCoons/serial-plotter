@@ -24,7 +24,9 @@ I use the serial plotter when helping write and debug arduino scripts and with t
 
 Use **Refresh Ports** in the serial settings after plugging in or reconnecting a board. The saved port is selected again when it appears in the list. Stop a serial capture before refreshing.
 
-Send one sample per line, such as `Temperature:-2.5`. Both LF and CRLF line endings work, and values can use scientific notation. If a line contains several comma-separated fields (as in the example Arduino sketch), the plot uses the first field. Invalid samples and lines longer than 4096 bytes, including the line ending, are skipped.
+Send one sample per line, such as `Temperature:-2.5`. Both LF and CRLF line endings work, and values can use scientific notation. For comma-separated fields such as `RandomWalk:17,Ramp:4`, type `Ramp` in **Signal name** before starting, or choose a name discovered during an earlier capture. The selected name is case-sensitive and stays fixed during the capture, even if the fields change order. Lines with a missing or invalid value for that name add no points.
+
+Leave **Signal name** blank to plot the first field of each line. Starting another capture keeps earlier data in the plot. Use **Clear** to start a separate trace when changing signals. Invalid samples and lines longer than 4096 bytes, including the line ending, are skipped.
 
 ## Development
 

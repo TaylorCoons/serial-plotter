@@ -32,6 +32,8 @@ type appState struct {
 	serialPortName string
 	serialBaud     int
 	refreshPorts   *widget.Button
+	serialSignal   *widget.SelectEntry
+	serialSignals  []string
 	dummySource    *dummy.Dummy
 	transform      transformers.Transformer
 	latestSamples  int
@@ -76,7 +78,13 @@ func (a *appState) serialSourceOptions(listPorts func() ([]string, error)) (*fyn
 		return nil, err
 	}
 	a.serialBaud = defaultBaudValue
+	a.serialSignal = widget.NewSelectEntry(nil)
+	a.serialSignal.SetPlaceHolder("Signal name (optional)")
 	portSelect := widget.NewSelect(nil, func(value string) {
+		if value != a.serialPortName {
+			a.serialSignals = nil
+			a.serialSignal.SetOptions(nil)
+		}
 		a.serialPortName = value
 		if value != "" && value != prefs.String(portKey) {
 			prefs.SetString(portKey, value)
@@ -123,7 +131,7 @@ func (a *appState) serialSourceOptions(listPorts func() ([]string, error)) (*fyn
 		prefs.SetString(preference.Baud.String(), value)
 	})
 	baudSelect.SetSelected(defaultBaud)
-	serialOptions := container.NewVBox(portSelect, a.refreshPorts, portError, baudSelect)
+	serialOptions := container.NewVBox(portSelect, a.refreshPorts, portError, baudSelect, a.serialSignal)
 	return serialOptions, nil
 }
 
@@ -184,7 +192,11 @@ func (a *appState) selectedSource() datasources.DataSourcer {
 	case "Dummy":
 		return a.dummySource
 	case "Serial":
-		return serial.New(a.serialPortName, a.serialBaud)
+		source := serial.New(a.serialPortName, a.serialBaud)
+		if a.serialSignal != nil {
+			source.SelectSignal(a.serialSignal.Text, a.serialSignalObserver())
+		}
+		return source
 	}
 	return nil
 }
@@ -203,12 +215,14 @@ func (a *appState) ControlsPanel(samples chan<- float32, clearPlot, resetFilter 
 			return
 		}
 		var refreshPorts *widget.Button
+		var signalPicker *widget.SelectEntry
 		if a.dataSourceType == "Serial" {
 			if a.serialPortName == "" {
 				dialog.ShowInformation("Serial Port", "Select a serial port before starting. Use Refresh Ports to look for connected devices.", window)
 				return
 			}
 			refreshPorts = a.refreshPorts
+			signalPicker = a.serialSignal
 		}
 		source := a.selectedSource()
 		if source == nil {
@@ -219,6 +233,9 @@ func (a *appState) ControlsPanel(samples chan<- float32, clearPlot, resetFilter 
 		cancelCapture = cancel
 		if refreshPorts != nil {
 			refreshPorts.Disable()
+		}
+		if signalPicker != nil {
+			signalPicker.Disable()
 		}
 		startButtonContainer.Hide()
 		stopButtonContainer.Show()
@@ -235,6 +252,9 @@ func (a *appState) ControlsPanel(samples chan<- float32, clearPlot, resetFilter 
 				cancelCapture = nil
 				if refreshPorts != nil {
 					refreshPorts.Enable()
+				}
+				if signalPicker != nil {
+					signalPicker.Enable()
 				}
 				startButtonContainer.Show()
 				stopButtonContainer.Hide()

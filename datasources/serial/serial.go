@@ -24,6 +24,8 @@ type SerialPort struct {
 	baud     int
 	port     serial.Port
 	reader   *bufio.Reader
+	signal   string
+	onSignal func(string)
 }
 
 func GetPorts() ([]string, error) {
@@ -96,17 +98,39 @@ func (r captureReader) Read(p []byte) (int, error) {
 	}
 }
 
-func parseData(raw string) (float32, error) {
-	field, _, _ := strings.Cut(strings.TrimSpace(raw), ",")
+func parseField(field string) (string, float32, error) {
 	name, value, ok := strings.Cut(field, ":")
-	if !ok || strings.TrimSpace(name) == "" {
-		return 0, &ParseError{msg: fmt.Sprintf("expected a labeled value in %q", field)}
+	name = strings.TrimSpace(name)
+	if !ok || name == "" {
+		return "", 0, &ParseError{msg: fmt.Sprintf("expected a labeled value in %q", field)}
 	}
 	datum, err := strconv.ParseFloat(strings.TrimSpace(value), 32)
 	if err != nil || math.IsNaN(datum) || math.IsInf(datum, 0) {
-		return 0, &ParseError{msg: fmt.Sprintf("expected a finite number in %q", field)}
+		return "", 0, &ParseError{msg: fmt.Sprintf("expected a finite number in %q", field)}
 	}
-	return float32(datum), nil
+	return name, float32(datum), nil
+}
+
+func (s *SerialPort) frameValue(line string) (float32, bool, error) {
+	var sample float32
+	var found bool
+	var firstError error
+	for first := true; ; first = false {
+		field, rest, more := strings.Cut(line, ",")
+		name, value, err := parseField(field)
+		if err == nil && s.onSignal != nil {
+			s.onSignal(name)
+		}
+		if s.signal == "" && first {
+			sample, found, firstError = value, err == nil, err
+		} else if err == nil && !found && name == s.signal {
+			sample, found = value, true
+		}
+		if !more || (s.onSignal == nil && (found || firstError != nil)) {
+			return sample, found, firstError
+		}
+		line = rest
+	}
 }
 
 func New(portName string, baud int) *SerialPort {
@@ -116,7 +140,14 @@ func New(portName string, baud int) *SerialPort {
 	}
 }
 
-func (s *SerialPort) ReadSource() (float32, error) {
+// SelectSignal configures a capture before Open. An empty name reads the first field.
+// onSignal, if set, observes each valid label on the capture goroutine.
+func (s *SerialPort) SelectSignal(name string, onSignal func(string)) {
+	s.signal = strings.TrimSpace(name)
+	s.onSignal = onSignal
+}
+
+func (s *SerialPort) readLine() ([]byte, error) {
 	line, err := s.reader.ReadSlice('\n')
 	if err == bufio.ErrBufferFull {
 		// Discard the rest of the oversized line so its tail isn't parsed as a sample.
@@ -124,13 +155,23 @@ func (s *SerialPort) ReadSource() (float32, error) {
 			_, err = s.reader.ReadSlice('\n')
 		}
 		if err == nil {
-			return 0, &ParseError{msg: fmt.Sprintf("serial line exceeds %d bytes", maxLineBytes)}
+			return nil, &ParseError{msg: fmt.Sprintf("serial line exceeds %d bytes", maxLineBytes)}
 		}
 	}
-	if err != nil {
-		return 0, err
+	return line, err
+}
+
+func (s *SerialPort) ReadSource() (float32, error) {
+	for {
+		line, err := s.readLine()
+		if err != nil {
+			return 0, err
+		}
+		value, found, err := s.frameValue(string(line))
+		if found || err != nil {
+			return value, err
+		}
 	}
-	return parseData(string(line))
 }
 
 func (s *SerialPort) Close() error {

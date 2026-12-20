@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -31,6 +32,58 @@ func TestReadSourceFramesSamplesByLine(t *testing.T) {
 				t.Fatalf("after last sample: got %v, want EOF", err)
 			}
 		})
+	}
+}
+
+func TestReadSourceFollowsNamedSignalAcrossFrames(t *testing.T) {
+	const input = "Noise:7,Ramp:-1.2\r\n" +
+		"Ramp:+2e-1,Noise:22\n" +
+		"Noise:80\n" +
+		"ramp:10,Noise:90\n" +
+		"Noise:18,Ramp:NaN\n" +
+		"Bad:invalid, Ramp :4.5\n"
+	for _, tc := range []struct {
+		name   string
+		reader io.Reader
+	}{
+		{"batched", strings.NewReader(input)},
+		{"fragmented", iotest.OneByteReader(strings.NewReader(input))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			port := SerialPort{reader: bufio.NewReaderSize(tc.reader, maxLineBytes)}
+			var observed []string
+			port.SelectSignal(" Ramp ", func(name string) { observed = append(observed, name) })
+			for i, want := range []float32{-1.2, 0.2, 4.5} {
+				if got, err := port.ReadSource(); err != nil || got != want {
+					t.Fatalf("sample %d: got (%v, %v), want (%v, nil)", i, got, err, want)
+				}
+			}
+			if _, err := port.ReadSource(); !errors.Is(err, io.EOF) {
+				t.Fatalf("after selected samples: got %v, want EOF", err)
+			}
+			if !slices.Equal(observed, []string{"Noise", "Ramp", "Ramp", "Noise", "Noise", "ramp", "Noise", "Noise", "Ramp"}) {
+				t.Errorf("observed names %v, want valid labels from each frame", observed)
+			}
+		})
+	}
+}
+
+func TestSignalDiscoveryPreservesFirstFieldMode(t *testing.T) {
+	const input = "Noise:invalid,Ramp:100\nNoise:4,Ramp:20\nRamp:6,Noise:30\n"
+	port := SerialPort{reader: bufio.NewReader(strings.NewReader(input))}
+	var observed []string
+	port.SelectSignal("", func(name string) { observed = append(observed, name) })
+	var parseErr *ParseError
+	if _, err := port.ReadSource(); !errors.As(err, &parseErr) {
+		t.Fatalf("invalid first field returned %v, want ParseError", err)
+	}
+	for _, want := range []float32{4, 6} {
+		if got, err := port.ReadSource(); err != nil || got != want {
+			t.Fatalf("got (%v, %v), want (%v, nil)", got, err, want)
+		}
+	}
+	if !slices.Equal(observed, []string{"Ramp", "Noise", "Ramp", "Ramp", "Noise"}) {
+		t.Errorf("observed names %v, want discovery to include fields after the first", observed)
 	}
 }
 

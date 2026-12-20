@@ -96,3 +96,28 @@ func TestRefreshPortsKeepsSelectionOnEnumerationError(t *testing.T) {
 		t.Fatal("a successful refresh did not clear the error")
 	}
 }
+
+func TestSerialSignalPickerReceivesDiscoveredNames(t *testing.T) {
+	const port = "/dev/ttyUSB0"
+	app := test.NewTempApp(t)
+	app.Preferences().SetString(preference.PortName.String(), port)
+	state := appState{app: app}
+	options, err := state.serialSourceOptions(func() ([]string, error) { return []string{port, "/dev/ttyUSB1"}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	picker := options.Objects[0].(*widget.Select)
+	state.serialSignal.SetText("Ramp")
+	observe := state.serialSignalObserver()
+	observe("Noise")
+	observe("Ramp")
+	observe("Noise")
+	if !slices.Equal(state.serialSignals, []string{"Noise", "Ramp"}) || state.serialSignal.Text != "Ramp" {
+		t.Fatalf("suggestions = %v, selected name = %q", state.serialSignals, state.serialSignal.Text)
+	}
+	picker.SetSelected("/dev/ttyUSB1")
+	observe("Late from the first port")
+	if len(state.serialSignals) != 0 {
+		t.Fatalf("suggestions carried over from the previous port: %v", state.serialSignals)
+	}
+}
