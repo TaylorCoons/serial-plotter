@@ -21,8 +21,10 @@ type GraphStruct struct {
 	zeroGuide        *canvas.Line
 	xTicks, yTicks   []*canvas.Line
 	xLabels, yLabels []*canvas.Text
+	captureGuides    []*canvas.Line
+	captureLabels    []*canvas.Text
 	lines            []*canvas.Line
-	singlePoint      *canvas.Circle
+	isolatedPoints   []*canvas.Circle
 }
 
 type plotBounds struct {
@@ -31,8 +33,9 @@ type plotBounds struct {
 
 type axisRange struct {
 	yScale
-	xLabelWidth float32
-	bounds      plotBounds
+	xLabelWidth       float32
+	showCaptureLabels bool
+	bounds            plotBounds
 }
 
 func (a *axisRange) yPosition(value float64) float32 {
@@ -73,6 +76,7 @@ func (g *GraphStruct) UpdateOverview(graphContainer *fyne.Container, data Overvi
 	g.addAxes(&axis, foreground)
 	g.addXTicks(size, &axis, data.first, data.count, foreground)
 	g.addYTicks(&axis, foreground)
+	g.addCaptureMarks(size, &axis, data, foreground)
 	g.addLines(&axis, data, primary)
 	g.addGraphObjects(graphContainer)
 }
@@ -89,8 +93,15 @@ func (g *GraphStruct) createAxisRange(size fyne.Size, data Overview) axisRange {
 	textSize := theme.TextSize()
 	xLabel := fyne.MeasureText(strconv.Itoa(max(0, data.first+data.count-1)), textSize, fyne.TextStyle{})
 	plotHeight := size.Height - 2*plotInset - 1.5*xLabel.Height - tickLength - labelGap
+	var headerHeight float32
+	if len(data.captures) > 0 && plotHeight >= 2*(xLabel.Height+labelGap) {
+		headerHeight = xLabel.Height + labelGap
+		plotHeight -= headerHeight
+	}
 	intervals := max(2, min(8, int(plotHeight/(xLabel.Height+labelGap))-1))
-	axis := axisRange{yScale: newYScale(yMin, yMax, intervals), xLabelWidth: xLabel.Width}
+	axis := axisRange{
+		yScale: newYScale(yMin, yMax, intervals), xLabelWidth: xLabel.Width, showCaptureLabels: headerHeight > 0,
+	}
 	var yLabelWidth, yLabelHeight float32
 	for _, tick := range axis.yTicks {
 		labelSize := fyne.MeasureText(tick.label, textSize, fyne.TextStyle{})
@@ -99,7 +110,7 @@ func (g *GraphStruct) createAxisRange(size fyne.Size, data Overview) axisRange {
 	}
 	axis.bounds = plotBounds{
 		left:   plotInset + max(yLabelWidth+tickLength+labelGap, xLabel.Width/2),
-		top:    plotInset + yLabelHeight/2,
+		top:    plotInset + headerHeight + yLabelHeight/2,
 		right:  size.Width - plotInset - xLabel.Width/2,
 		bottom: size.Height - plotInset - max(tickLength+labelGap+xLabel.Height, yLabelHeight/2),
 	}
@@ -181,19 +192,61 @@ func (g *GraphStruct) addYTicks(axis *axisRange, foreground color.Color) {
 	}
 }
 
+func (g *GraphStruct) addCaptureMarks(size fyne.Size, axis *axisRange, data Overview, foreground color.Color) {
+	g.captureGuides = nil
+	g.captureLabels = nil
+	guideColor := theme.Color(theme.ColorNameSeparator)
+	previousLabelRight := axis.bounds.left
+	for _, capture := range data.captures {
+		x := axis.xPosition(max(capture.index, data.first), data.first, data.count)
+		if capture.index > data.first {
+			previousX := axis.xPosition(capture.index-1, data.first, data.count)
+			divider := (previousX + x) / 2
+			g.captureGuides = append(g.captureGuides, &canvas.Line{
+				StrokeWidth: 1, StrokeColor: guideColor,
+				Position1: fyne.NewPos(divider, axis.bounds.top),
+				Position2: fyne.NewPos(divider, axis.bounds.bottom),
+			})
+		}
+		if !axis.showCaptureLabels {
+			continue
+		}
+		label := canvas.NewText(capture.label, foreground)
+		labelSize := label.MinSize()
+		left := min(x, size.Width-plotInset-labelSize.Width)
+		if left < previousLabelRight {
+			continue
+		}
+		label.Resize(labelSize)
+		label.Move(fyne.NewPos(left, plotInset))
+		g.captureLabels = append(g.captureLabels, label)
+		previousLabelRight = left + labelSize.Width + labelGap
+	}
+}
+
 func (g *GraphStruct) addLines(axis *axisRange, data Overview, primary color.Color) {
-	g.lines = []*canvas.Line{}
-	g.singlePoint = nil
-	if len(data.points) == 1 {
-		point := data.points[0]
+	g.lines = nil
+	g.isolatedPoints = nil
+	start := 0
+	for _, capture := range data.captures {
+		g.addTrace(axis, data, data.points[start:capture.pointOffset], primary)
+		start = capture.pointOffset
+	}
+	g.addTrace(axis, data, data.points[start:], primary)
+}
+
+func (g *GraphStruct) addTrace(axis *axisRange, data Overview, points []plotPoint, primary color.Color) {
+	if len(points) == 1 {
+		point := points[0]
 		radius := min(2.5, (axis.bounds.right-axis.bounds.left)/2, (axis.bounds.bottom-axis.bounds.top)/2)
-		g.singlePoint = canvas.NewCircle(primary)
-		g.singlePoint.Resize(fyne.NewSize(2*radius, 2*radius))
-		g.singlePoint.Move(fyne.NewPos(axis.xPosition(point.index, data.first, data.count)-radius, axis.yPosition(float64(point.value))-radius))
+		marker := canvas.NewCircle(primary)
+		marker.Resize(fyne.NewSize(2*radius, 2*radius))
+		marker.Move(fyne.NewPos(axis.xPosition(point.index, data.first, data.count)-radius, axis.yPosition(float64(point.value))-radius))
+		g.isolatedPoints = append(g.isolatedPoints, marker)
 		return
 	}
-	for i := 1; i < len(data.points); i++ {
-		previous, current := data.points[i-1], data.points[i]
+	for i := 1; i < len(points); i++ {
+		previous, current := points[i-1], points[i]
 		line := &canvas.Line{}
 		line.Position1 = fyne.NewPos(axis.xPosition(previous.index, data.first, data.count), axis.yPosition(float64(previous.value)))
 		line.Position2 = fyne.NewPos(axis.xPosition(current.index, data.first, data.count), axis.yPosition(float64(current.value)))
@@ -222,10 +275,16 @@ func (g *GraphStruct) addGraphObjects(graphContainer *fyne.Container) {
 	for _, yLabel := range g.yLabels {
 		graphContainer.Objects = append(graphContainer.Objects, yLabel)
 	}
+	for _, guide := range g.captureGuides {
+		graphContainer.Objects = append(graphContainer.Objects, guide)
+	}
+	for _, label := range g.captureLabels {
+		graphContainer.Objects = append(graphContainer.Objects, label)
+	}
 	for _, line := range g.lines {
 		graphContainer.Objects = append(graphContainer.Objects, line)
 	}
-	if g.singlePoint != nil {
-		graphContainer.Objects = append(graphContainer.Objects, g.singlePoint)
+	for _, point := range g.isolatedPoints {
+		graphContainer.Objects = append(graphContainer.Objects, point)
 	}
 }

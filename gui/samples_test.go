@@ -6,14 +6,18 @@ import (
 	"testing"
 	"time"
 
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/test"
 	"github.com/taylorcoons/serial-plotter/transformers/sma"
 )
 
 func TestMovingAverageResetsOnCaptureStartAndClear(t *testing.T) {
-	state := appState{transform: sma.New(3)}
+	state := appState{app: test.NewTempApp(t), transform: sma.New(3)}
 	samples := make(chan float32)
 	clearPlot := make(chan struct{})
-	resetFilter := make(chan struct{})
+	captureStarts := make(chan string)
 	redraw := make(chan struct{}, 1)
 	done := make(chan struct{})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -23,7 +27,7 @@ func TestMovingAverageResetsOnCaptureStartAndClear(t *testing.T) {
 	}()
 	go func() {
 		defer close(done)
-		state.collectSamples(ctx, samples, clearPlot, resetFilter, func() {
+		state.collectSamples(ctx, samples, clearPlot, captureStarts, func() {
 			select {
 			case redraw <- struct{}{}:
 			default:
@@ -41,12 +45,12 @@ func TestMovingAverageResetsOnCaptureStartAndClear(t *testing.T) {
 			}
 		}
 	}
-	signal := func(ch chan<- struct{}) {
+	start := func(label string) {
 		t.Helper()
 		select {
-		case ch <- struct{}{}:
+		case captureStarts <- label:
 		case <-ctx.Done():
-			t.Fatal("timed out sending a capture control")
+			t.Fatal("timed out starting a capture")
 		}
 	}
 	checkPlot := func(want []float32) {
@@ -65,13 +69,38 @@ func TestMovingAverageResetsOnCaptureStartAndClear(t *testing.T) {
 			}
 		}
 	}
+	plot := container.NewWithoutLayout()
+	plot.Resize(fyne.NewSize(480, 240))
+	redrawPlot := state.setupGraph(plot)
+	checkCaptureLabels := func(want ...string) {
+		t.Helper()
+		redrawPlot()
+		axisTop := plot.Objects[1].(*canvas.Line).Position1.Y
+		var labels []string
+		for _, object := range plot.Objects {
+			if label, ok := object.(*canvas.Text); ok && label.Position().Y+label.Size().Height < axisTop {
+				labels = append(labels, label.Text)
+			}
+		}
+		if !slices.Equal(labels, want) {
+			t.Errorf("trace labels = %v, want %v", labels, want)
+		}
+	}
 
+	start("Temperature")
 	send(9, 3)
-	signal(resetFilter)
+	start("Empty capture")
+	start("Ramp")
 	send(30, 6)
 	checkPlot([]float32{9, 6, 30, 18})
+	checkCaptureLabels("Temperature", "Ramp")
 
-	signal(clearPlot)
+	select {
+	case clearPlot <- struct{}{}:
+	case <-ctx.Done():
+		t.Fatal("timed out clearing the plot")
+	}
 	send(-5, -3)
 	checkPlot([]float32{-5, -4})
+	checkCaptureLabels("Ramp")
 }

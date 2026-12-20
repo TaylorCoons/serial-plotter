@@ -14,6 +14,7 @@ I use the serial plotter when helping write and debug arduino scripts and with t
 
 ## Features
  - Long captures fit the plot width while preserving peaks and dips. CSV includes every captured sample.
+   - Each **Start** keeps earlier readings and begins a separate trace. Dividers mark capture boundaries and labels identify the signals where space permits. **Clear** removes the previous traces.
    - Switch from **Full capture** to **Latest samples** and enter a sample count to zoom into the end of a capture. The axes use that window and keep the original sample indices.
    - On desktop, choose a folder and file name to export. An existing local CSV is replaced after the temporary file is written and closed successfully.
  - Serial port resource is released when the application is not graphing (allowing other applications to upload)
@@ -27,7 +28,7 @@ Use **Refresh Ports** in the serial settings after plugging in or reconnecting a
 
 Send one sample per line, such as `Temperature:-2.5`. Both LF and CRLF line endings work, and values can use scientific notation. For comma-separated fields such as `RandomWalk:17,Ramp:4`, type `Ramp` in **Signal name** before starting, or choose a name discovered during an earlier capture. The selected name is case-sensitive and stays fixed during the capture, even if the fields change order. Lines with a missing or invalid value for that name add no points.
 
-Leave **Signal name** blank to plot the first field of each line. Starting another capture keeps earlier data in the plot. Use **Clear** to start a separate trace when changing signals. Invalid samples and lines longer than 4096 bytes, including the line ending, are skipped.
+Leave **Signal name** blank to plot the first field of each line. Invalid samples and lines longer than 4096 bytes, including the line ending, are skipped.
 
 During a serial capture, the status shows whether bytes are arriving and how the latest complete line was handled. A line with other valid signals but no selected name counts as missing. An invalid selected value counts as malformed if the line has no valid value for that name. The status reports silence after two seconds without bytes, and the totals restart on each **Start**.
 

@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -189,21 +190,26 @@ func (a *appState) TransformOptions() *fyne.Container {
 	return container.NewVBox(transformSelect)
 }
 
-func (a *appState) selectedSource() datasources.DataSourcer {
+func (a *appState) selectedSource() (datasources.DataSourcer, string) {
 	switch a.dataSourceType {
 	case "Dummy":
-		return a.dummySource
+		return a.dummySource, "Dummy"
 	case "Serial":
 		source := serial.New(a.serialPortName, a.serialBaud)
+		var signal string
 		if a.serialSignal != nil {
-			source.SelectSignal(a.serialSignal.Text, a.serialSignalObserver())
+			signal = strings.TrimSpace(a.serialSignal.Text)
+			source.SelectSignal(signal, a.serialSignalObserver())
 		}
-		return source
+		if signal == "" {
+			signal = "First field"
+		}
+		return source, signal
 	}
-	return nil
+	return nil, ""
 }
 
-func (a *appState) ControlsPanel(samples chan<- float32, clearPlot, resetFilter chan<- struct{}, window fyne.Window) *fyne.Container {
+func (a *appState) ControlsPanel(samples chan<- float32, clearPlot chan<- struct{}, captureStarts chan<- string, window fyne.Window) *fyne.Container {
 	var cancelCapture context.CancelFunc
 	var startButtonContainer *fyne.Container
 	var stopButtonContainer *fyne.Container
@@ -226,7 +232,7 @@ func (a *appState) ControlsPanel(samples chan<- float32, clearPlot, resetFilter 
 			refreshPorts = a.refreshPorts
 			signalPicker = a.serialSignal
 		}
-		source := a.selectedSource()
+		source, captureLabel := a.selectedSource()
 		if source == nil {
 			dialog.ShowError(fmt.Errorf("unknown data source selected"), window)
 			return
@@ -251,10 +257,10 @@ func (a *appState) ControlsPanel(samples chan<- float32, clearPlot, resetFilter 
 		stopButtonContainer.Show()
 		go func() {
 			var err error
-			// Order the reset after the previous capture and before publishing new samples.
+			// Start the new trace and reset its filter before publishing samples.
 			select {
 			case <-ctx.Done():
-			case resetFilter <- struct{}{}:
+			case captureStarts <- captureLabel:
 				err = capture(ctx, source, samples)
 			}
 			cancel()
@@ -333,7 +339,7 @@ func (graphLayout) MinSize([]fyne.CanvasObject) fyne.Size { return fyne.Size{} }
 func Main() {
 	dataChannel := make(chan float32)
 	clearPlot := make(chan struct{})
-	resetFilter := make(chan struct{})
+	captureStarts := make(chan string)
 
 	app := app.New()
 	appState := &appState{app: app}
@@ -346,7 +352,7 @@ func Main() {
 		fmt.Println("failed to create serial source options")
 	}
 	dummyOptions := appState.DummySourceOptions()
-	controlsPanel := appState.ControlsPanel(dataChannel, clearPlot, resetFilter, window)
+	controlsPanel := appState.ControlsPanel(dataChannel, clearPlot, captureStarts, window)
 	dataSourcesPanel := appState.DataSourcesPanel(serialOptions, dummyOptions)
 	transformOptions := appState.TransformOptions()
 	options := container.NewGridWithColumns(4, dataSourcesPanel, serialOptions, dummyOptions, transformOptions, controlsPanel)
@@ -370,6 +376,6 @@ func Main() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go appState.collectSamples(ctx, dataChannel, clearPlot, resetFilter, requestRedraw)
+	go appState.collectSamples(ctx, dataChannel, clearPlot, captureStarts, requestRedraw)
 	window.ShowAndRun()
 }

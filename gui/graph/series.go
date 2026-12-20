@@ -1,6 +1,10 @@
 package graph
 
-import "math/bits"
+import (
+	"math/bits"
+	"slices"
+	"sort"
+)
 
 const baseBlockSize = 64
 
@@ -13,18 +17,45 @@ type plotPoint struct {
 	value float32
 }
 
+type captureStart struct {
+	index int
+	label string
+}
+
+type plotCapture struct {
+	captureStart
+	pointOffset int
+}
+
 // Overview holds the points to draw at the current width using original sample indices.
 type Overview struct {
-	first  int
-	count  int
-	points []plotPoint
+	first    int
+	count    int
+	points   []plotPoint
+	captures []plotCapture
 }
 
 // Series stores all samples and indexes the extrema of completed blocks.
 type Series struct {
-	samples []float32
-	levels  [][]extrema // Level n summarizes blocks of baseBlockSize << n samples.
-	tail    extrema
+	samples  []float32
+	levels   [][]extrema // Level n summarizes blocks of baseBlockSize << n samples.
+	tail     extrema
+	captures []captureStart
+}
+
+// BeginCapture labels subsequent samples and starts a new trace at the next sample.
+func (s *Series) BeginCapture(label string) {
+	start := captureStart{index: len(s.samples), label: label}
+	last := len(s.captures) - 1
+	if last >= 0 && s.captures[last].index == start.index {
+		s.captures[last] = start
+		return
+	}
+	s.captures = append(s.captures, start)
+}
+
+func (s *Series) captureAfter(index int) int {
+	return sort.Search(len(s.captures), func(i int) bool { return s.captures[i].index > index })
 }
 
 func (s *Series) Append(value float32) {
@@ -80,20 +111,40 @@ func (s *Series) LatestOverview(columns, limit int) Overview {
 	bucketSize := 1 << bits.Len(uint((count-1)/columns))
 	firstBucket := first / bucketSize
 	bucketCount := (end-1)/bucketSize - firstBucket + 1
-	points := make([]plotPoint, 0, min(count, 2*bucketCount+2))
+	view := Overview{first: first, count: count, points: make([]plotPoint, 0, min(count, 2*bucketCount+2))}
+	nextCapture := max(0, s.captureAfter(first)-1)
 	addPoint := func(index int) {
-		if len(points) == 0 || index > points[len(points)-1].index {
-			points = append(points, plotPoint{index, s.samples[index]})
+		if len(view.points) > 0 && index <= view.points[len(view.points)-1].index {
+			return
 		}
+		if nextCapture < len(s.captures) && s.captures[nextCapture].index <= index {
+			nextCapture = s.captureAfter(index)
+			view.captures = append(view.captures, plotCapture{s.captures[nextCapture-1], len(view.points)})
+		}
+		view.points = append(view.points, plotPoint{index, s.samples[index]})
 	}
 	addPoint(first)
-	for start := firstBucket * bucketSize; start < end; start += bucketSize {
-		limits := s.rangeExtrema(max(first, start), min(start+bucketSize, end))
-		addPoint(min(limits.low, limits.high))
-		addPoint(max(limits.low, limits.high))
+	for bucket := firstBucket * bucketSize; bucket < end; bucket += bucketSize {
+		start, stop := max(first, bucket), min(bucket+bucketSize, end)
+		limits := s.rangeExtrema(start, stop)
+		indices := [4]int{limits.low, limits.high}
+		keep := indices[:2]
+		if nextCapture < len(s.captures) && s.captures[nextCapture].index < stop {
+			// Keep both sides of the first boundary in this bucket. Additional
+			// captures in the same bucket are represented if they supply extrema.
+			i := max(nextCapture, s.captureAfter(start-1))
+			if i < len(s.captures) && s.captures[i].index < stop {
+				boundary := s.captures[i].index
+				keep = append(keep, max(first, boundary-1), boundary)
+			}
+		}
+		slices.Sort(keep)
+		for _, index := range keep {
+			addPoint(index)
+		}
 	}
 	addPoint(end - 1)
-	return Overview{first: first, count: count, points: points}
+	return view
 }
 
 func (s *Series) rangeExtrema(start, end int) extrema {

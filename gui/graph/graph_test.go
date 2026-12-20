@@ -167,6 +167,70 @@ func TestUpdateDrawsDistinctFractionalYTicks(t *testing.T) {
 	}
 }
 
+func TestCaptureBoundariesRemainVisibleWhenDownsampled(t *testing.T) {
+	test.NewTempApp(t)
+	const boundary, total = 3073, 8192
+	var series Series
+	series.BeginCapture("Temperature")
+	for i := 0; i < boundary; i++ {
+		series.Append(1)
+	}
+	series.BeginCapture("Ramp")
+	for i := boundary; i < total; i++ {
+		series.Append(10)
+	}
+	series.BeginCapture("No samples")
+	plot := container.NewWithoutLayout()
+	plot.Resize(fyne.NewSize(480, 240))
+	g := &GraphStruct{}
+	for _, columns := range []int{1, 17, 480} {
+		view := series.Overview(columns)
+		g.UpdateOverview(plot, view)
+		if len(g.captureGuides) != 1 || len(g.captureLabels) != 2 || g.captureLabels[0].Text != "Temperature" || g.captureLabels[1].Text != "Ramp" {
+			t.Fatalf("at %d columns, expected both signal names and one capture divider", columns)
+		}
+		if !slices.Contains(view.points, plotPoint{boundary - 1, 1}) || !slices.Contains(view.points, plotPoint{boundary, 10}) {
+			t.Fatalf("at %d columns, missing points next to the boundary", columns)
+		}
+		x := g.captureGuides[0].Position1.X
+		var left, right bool
+		for _, line := range g.lines {
+			if line.Position2.X < x {
+				left = true
+			} else if line.Position1.X > x {
+				right = true
+			} else {
+				t.Errorf("at %d columns, trace crossed the divider at X=%v", columns, x)
+			}
+		}
+		if !left || !right {
+			t.Errorf("at %d columns, expected a trace on each side of the divider", columns)
+		}
+	}
+
+	// A window beginning inside the second capture still shows its signal name.
+	g.UpdateOverview(plot, series.LatestOverview(1, total-boundary-50))
+	if len(g.captureGuides) != 0 || len(g.captureLabels) != 1 || g.captureLabels[0].Text != "Ramp" || len(g.lines) == 0 {
+		t.Fatal("latest samples should show only the visible Ramp trace and its label")
+	}
+}
+
+func TestSingleSampleCapturesDrawIsolatedPoints(t *testing.T) {
+	test.NewTempApp(t)
+	var series Series
+	for _, value := range []float32{-1, 1} {
+		series.BeginCapture("Ramp")
+		series.Append(value)
+	}
+	plot := container.NewWithoutLayout()
+	plot.Resize(fyne.NewSize(320, 160))
+	g := &GraphStruct{}
+	g.UpdateOverview(plot, series.Overview(1))
+	if len(g.lines) != 0 || len(g.isolatedPoints) != 2 || len(g.captureGuides) != 1 {
+		t.Fatal("expected two separate points and a divider for two one-sample captures of the same signal")
+	}
+}
+
 func TestUpdateExpandsYAxisAsSamplesVary(t *testing.T) {
 	test.NewTempApp(t)
 	plot := container.NewWithoutLayout()

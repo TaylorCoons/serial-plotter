@@ -83,6 +83,24 @@ func TestLatestOverviewExcludesSamplesOutsideUnalignedWindow(t *testing.T) {
 	}
 }
 
+func TestOverviewWithManyCapturesStaysWidthBounded(t *testing.T) {
+	const count, columns = 10_000, 10
+	var series Series
+	for i := 0; i < count; i++ {
+		series.BeginCapture("Ramp")
+		series.Append(float32(i % 5))
+	}
+	view := series.Overview(columns)
+	if view.count != count || len(view.points) > 4*columns+2 || len(view.captures) != len(view.points) {
+		t.Fatalf("overview of %d samples has %d points and %d represented captures", view.count, len(view.points), len(view.captures))
+	}
+	for i, capture := range view.captures {
+		if capture.pointOffset != i || capture.index != view.points[i].index {
+			t.Errorf("capture %+v doesn't start at its sample %+v", capture, view.points[i])
+		}
+	}
+}
+
 func BenchmarkSeriesOverview(b *testing.B) {
 	for _, count := range []int{100_000, 1_000_000} {
 		b.Run(fmt.Sprint(count), func(b *testing.B) {
